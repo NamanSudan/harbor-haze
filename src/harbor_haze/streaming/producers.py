@@ -55,7 +55,16 @@ class Sink:
         if self.dry_run:
             print(topic, key, json.dumps(value))
             return
-        self.p.produce(topic, key=key.encode(), value=json.dumps(value).encode(), on_delivery=_on_delivery)
+        data = json.dumps(value).encode()
+        try:
+            self.p.produce(topic, key=key.encode(), value=data, on_delivery=_on_delivery)
+        except BufferError:  # local queue full (Kafka down for a while): wait for room once, then drop
+            self.p.poll(1)
+            try:
+                self.p.produce(topic, key=key.encode(), value=data, on_delivery=_on_delivery)
+            except BufferError:
+                self.sent -= 1
+                log.warning("producer queue full; dropped a %s message", topic)
         self.p.poll(0)
 
     def flush(self) -> None:
@@ -69,20 +78,27 @@ def _on_delivery(err, msg) -> None:
 
 
 class Seen:
-    """Small bounded memory of keys already sent (polling APIs return overlapping data)."""
+    """Small bounded memory of what was already sent (polling APIs return overlapping data).
+
+    `add(key, value)` is true when the key is new or its value differs from the one last sent for it,
+    so a record that is revised later (AirNow fills in a missing value) is sent again.
+    """
 
     def __init__(self, size: int = 50_000):
-        self.keys: set = set()
+        self.last: dict = {}
         self.order: deque = deque()
         self.size = size
 
-    def add(self, key) -> bool:
-        if key in self.keys:
-            return False
-        self.keys.add(key)
+    def add(self, key, value=None) -> bool:
+        if key in self.last:
+            if self.last[key] == value:
+                return False
+            self.last[key] = value
+            return True
+        self.last[key] = value
         self.order.append(key)
         if len(self.order) > self.size:
-            self.keys.discard(self.order.popleft())
+            self.last.pop(self.order.popleft(), None)
         return True
 
 
@@ -128,6 +144,24 @@ def normalise_ais(msg: dict) -> tuple[str, dict] | None:
     return None
 
 
+def handle_ais_frame(raw: str | bytes, sink: Sink) -> bool:
+    """Normalise and send one WebSocket frame. A bad frame is logged and skipped, never raised."""
+    try:
+        msg = json.loads(raw)
+        if isinstance(msg, dict) and "error" in msg:
+            log.error("AISStream error: %s", msg["error"])
+            return False
+        out = normalise_ais(msg)
+    except Exception as e:  # bad JSON, missing keys, a number that does not parse, a non-object payload
+        log.warning("AISStream: skipped a bad message (%s)", e.__class__.__name__)
+        return False
+    if not out:
+        return False
+    topic, rec = out
+    sink.send(topic, str(rec["mmsi"]), rec)
+    return True
+
+
 async def run_aisstream(cfg: dict, sink: Sink) -> None:
     import websockets
 
@@ -140,6 +174,7 @@ async def run_aisstream(cfg: dict, sink: Sink) -> None:
         "BoundingBoxes": [[[b.min_lat, b.min_lon], [b.max_lat, b.max_lon]]],
         "FilterMessageTypes": cfg["live"]["aisstream"]["message_types"],
     }
+    silence = cfg["live"]["aisstream"].get("silence_seconds", 90)
     backoff = 1
     while True:
         try:
@@ -147,20 +182,24 @@ async def run_aisstream(cfg: dict, sink: Sink) -> None:
             async with websockets.connect(cfg["live"]["aisstream"]["url"], ping_interval=20, open_timeout=90) as ws:
                 await ws.send(json.dumps(sub))  # must arrive within 3 s of connecting
                 log.info("AISStream connected; subscribed to the study bbox")
-                backoff = 1
                 last = time.monotonic()
-                async for raw in ws:  # frames arrive as bytes; the first one is a SubscriptionConfirmation
-                    out = normalise_ais(json.loads(raw))
-                    if out:
-                        topic, rec = out
-                        sink.send(topic, str(rec["mmsi"]), rec)
+                while True:
+                    try:  # frames arrive as bytes; the first one is a SubscriptionConfirmation
+                        raw = await asyncio.wait_for(ws.recv(), silence)
+                    except TimeoutError:
+                        log.warning("AISStream: nothing received for %ss; reconnecting", silence)
+                        break
+                    if handle_ais_frame(raw, sink):
+                        backoff = 1  # reset only once data flows, so a server that accepts and drops us backs off
                     if time.monotonic() - last > 60:
                         log.info("AISStream: %d messages sent so far", sink.sent)
                         last = time.monotonic()
-        except (OSError, TimeoutError, websockets.WebSocketException) as e:
-            log.warning("AISStream disconnected (%s); reconnecting in %ss", e, backoff)
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60)
+        except Exception as e:  # network errors, handshake failures, the server closing the socket
+            log.warning("AISStream disconnected (%s: %s); reconnecting in %ss", e.__class__.__name__, e, backoff)
+        else:
+            log.info("AISStream: reconnecting in %ss", backoff)
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, 60)
 
 
 # --- AirNow ----------------------------------------------------------------------------
@@ -200,6 +239,31 @@ def normalise_airnow(row: dict) -> dict:
     }
 
 
+def airnow_key(rec: dict) -> tuple:
+    return rec["site_id"], rec["parameter"], rec["ts"]
+
+
+def send_airnow_rows(rows, seen: Seen, sink: Sink) -> int:
+    """Send the observations that are new or changed since they were last sent; returns how many.
+
+    An hour first appears without its raw concentration (value null) and is filled in one to three hours
+    later, so the same (site, parameter, ts) can be sent more than once. Consumers keep the latest record.
+    """
+    if not isinstance(rows, list):
+        raise ValueError(f"expected a list of observations, got {type(rows).__name__}")
+    new = 0
+    for row in rows:
+        try:
+            rec = normalise_airnow(row)
+        except (KeyError, TypeError, AttributeError):
+            log.warning("AirNow: skipped a malformed row")
+            continue
+        if seen.add(airnow_key(rec), (rec["value"], rec["aqi"], rec["category"])):
+            sink.send(TOPIC_AIRNOW, str(rec["site_id"]), rec)
+            new += 1
+    return new
+
+
 def run_airnow(cfg: dict, sink: Sink, once: bool) -> None:
     key = os.environ.get("AIRNOW_API_KEY")
     if not key:
@@ -223,20 +287,12 @@ def run_airnow(cfg: dict, sink: Sink, once: bool) -> None:
         try:
             r = requests.get(a["url"], params=params, timeout=30, headers={"User-Agent": USER_AGENT})
             r.raise_for_status()
-            new = 0
-            for row in r.json():
-                try:
-                    rec = normalise_airnow(row)
-                except (KeyError, TypeError):
-                    log.warning("AirNow: skipped a malformed row")
-                    continue
-                if seen.add((rec["site_id"], rec["parameter"], rec["ts"])):
-                    sink.send(TOPIC_AIRNOW, str(rec["site_id"]), rec)
-                    new += 1
+            new = send_airnow_rows(r.json(), seen, sink)
             sink.flush()
-            log.info("AirNow: %d new observations", new)
-        except requests.RequestException as e:
-            log.warning("AirNow poll failed: %s", e.__class__.__name__)
+            log.info("AirNow: %d new or updated observations", new)
+        except Exception as e:  # one failed poll never ends the process; the next interval tries again
+            # class name only: the request URL carries the API key
+            log.warning("AirNow poll failed (%s); next try in %ss", e.__class__.__name__, a["poll_seconds"])
         if once:
             return
         time.sleep(a["poll_seconds"])
@@ -264,6 +320,15 @@ def normalise_nws(station: str, props: dict) -> dict:
     }
 
 
+def send_nws_observation(station: str, body, seen: Seen, sink: Sink) -> bool:
+    """Send the latest observation of one station if it is new. Raises on a body that is not an observation."""
+    rec = normalise_nws(station, body["properties"])
+    if seen.add((station, rec["ts"])):
+        sink.send(TOPIC_WEATHER, station, rec)
+        return True
+    return False
+
+
 def run_nws(cfg: dict, sink: Sink, once: bool) -> None:
     n = cfg["live"]["nws"]
     seen = Seen(1000)
@@ -273,10 +338,8 @@ def run_nws(cfg: dict, sink: Sink, once: bool) -> None:
             try:
                 r = requests.get(n["url"].format(station=station), timeout=30, headers=headers)
                 r.raise_for_status()
-                rec = normalise_nws(station, r.json()["properties"])
-                if seen.add((station, rec["ts"])):
-                    sink.send(TOPIC_WEATHER, station, rec)
-            except (requests.RequestException, KeyError) as e:
+                send_nws_observation(station, r.json(), seen, sink)
+            except Exception as e:  # one failed poll never ends the process
                 log.warning("NWS %s poll failed: %s", station, e.__class__.__name__)
         sink.flush()
         log.info("NWS: %d observations sent so far", sink.sent)
