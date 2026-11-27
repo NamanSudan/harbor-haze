@@ -41,7 +41,7 @@ ingest-weather: ## NOAA GHCN-Hourly -> lake/raw/ghcnh
 ingest-smoke: ## NOAA HMS smoke polygons -> lake/raw/hms_smoke
 	$(PY) -m harbor_haze.ingestion.hms_smoke --window $(WINDOW)
 
-vessel-features: ## lake/raw/ais -> lake/features/vessel_hourly + vessel registry (Spark)
+vessel-features: ## lake/raw/ais -> lake/features/vessel_hourly + bay_hourly + vessel registry (Spark)
 	$(PY) -m harbor_haze.ingestion.vessel_batch
 
 registry: ## refresh the vessel registry (history + live ais.static); restart stream-vessels to pick it up
@@ -72,7 +72,8 @@ logs: ## follow logs, e.g. make logs s=producer-ais
 lint: ## ruff + terraform fmt
 	.venv/bin/ruff check src tests
 	.venv/bin/ruff format --check src tests
-	terraform fmt -check -recursive infra
+	@if command -v terraform >/dev/null; then terraform fmt -check -recursive infra; \
+	else echo "terraform not found, skipped terraform fmt (CI runs it)"; fi
 
 test: ## unit tests (no network, no Kafka)
 	$(PY) -m pytest -q
