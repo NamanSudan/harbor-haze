@@ -16,3 +16,6 @@ topics:
   - name: features.vessel_hourly
     partitions: 1
     config: {retention.ms: "2592000000", cleanup.policy: delete}
+  - name: features.bay_hourly
+    partitions: 1
+    config: {retention.ms: "2592000000", cleanup.policy: delete}

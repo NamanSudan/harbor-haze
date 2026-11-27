@@ -16,6 +16,7 @@ smaller machine, lower it and use fewer cores, e.g. `SPARK_MASTER=local[4]` (not
 | `lake/features/bay_hourly/` | Vessel activity for the whole study area, one row per hour, one Parquet file (batch) |
 | `lake/stream/bronze/topic=<topic>/date=YYYY-MM-DD/` | Every live Kafka message, as received |
 | `lake/stream/vessel_hourly/` | Vessel activity per cell and hour (streaming) |
+| `lake/stream/bay_hourly/` | Vessel activity for the whole study area per hour (streaming) |
 | `cache/` | Re-usable downloads (EPA, GHCN-Hourly, HMS). AIS national files are deleted after each batch. |
 | `manifest.jsonl` | One line per load: bytes downloaded, rows read, rows kept |
 
@@ -56,7 +57,7 @@ Counting rules:
 
 One row per hour for the whole study area: every column of `vessel_hourly` except `cell_lat` and
 `cell_lon`, with the same counting rules, plus `low_coverage`. Each vessel is counted once per hour,
-so there is no cross-cell overcount. Batch only. The counts are approximate with a tighter setting
+so there is no cross-cell overcount. The counts are approximate with a tighter setting
 (`BAY_RSD`, 1% relative error), which at 300+ vessels an hour can be a few vessels either way.
 
 | Column | Meaning |
@@ -76,3 +77,21 @@ so there is no cross-cell overcount. Batch only. The counts are approximate with
 - `wind_speed`: m/s. `wind_calm` is true when `wind_speed` is 0 (null when speed is missing).
 - A station can report more than once in an hour (routine plus special observations), so
   aggregate to the hour before joining on `hour_utc`.
+
+## Live data (`lake/stream/`, Kafka topics)
+
+- `stream/vessel_hourly` and `stream/bay_hourly` hold each hour once, after the watermark (15 minutes)
+  closes it. The first hour after a start is partial. `stream/bay_hourly` has the columns of
+  `features/bay_hourly` without `low_coverage`, and only hours that had pings. The live feed has far
+  fewer pings per hour than the historical files, so compare vessel counts, not `n_pings`.
+- The topics `features.vessel_hourly` (key `cell_lat:cell_lon`) and `features.bay_hourly` (key: the
+  hour) get the running values of the current hour every minute: keep the latest message per
+  (hour, cell) or per hour.
+- `airnow.observations`: AirNow first publishes an hour without its raw concentration (`value` null)
+  and fills it in one to three hours later. The producer sends a record again whenever `value`, `aqi`
+  or `category` changes, so the same (`site_id`, `parameter`, `ts`) can appear more than once. Keep
+  the latest record per (`site_id`, `parameter`, `ts`) by Kafka offset (`partition`, `offset` in bronze).
+- `stream/bronze` keeps every message as received, so it has these repeats too.
+- `make reset-live` clears the topics, the stream checkpoints and `lake/stream/` together. Don't
+  delete the checkpoints on their own: the file sinks would then skip every batch number they have
+  already written, without an error.
