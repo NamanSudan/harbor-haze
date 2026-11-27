@@ -10,13 +10,17 @@ x-app: &app
     KAFKA_BOOTSTRAP: kafka:9092
     AISSTREAM_API_KEY: ${AISSTREAM_API_KEY:-}
     AIRNOW_API_KEY: ${AIRNOW_API_KEY:-}
-    SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-4g}
+    # Its own setting, not the laptop's SPARK_DRIVER_MEMORY (sized for the batch jobs)
+    SPARK_DRIVER_MEMORY: ${STREAM_DRIVER_MEMORY:-1g}
   volumes:
     - ../../config:/app/config:ro
     - ../../data:/app/data
   depends_on:
     kafka-init:
       condition: service_completed_successfully
+  # Comes back after any exit, a Docker restart included, until `make down`. Docker waits longer before each
+  # restart (from 0.1 s, doubling, at most 1 min) while a container keeps exiting within 10 s, so a producer
+  # without its API key (it exits at once with a clear message) retries about once a minute, not in a tight loop.
   restart: unless-stopped
 
 services:
@@ -69,13 +73,11 @@ services:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.producers", "aisstream"]
-    restart: on-failure:3   # exits fast with a clear message when its API key is missing
 
   producer-airnow:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.producers", "airnow"]
-    restart: on-failure:3   # exits fast with a clear message when its API key is missing
 
   producer-nws:
     <<: *app

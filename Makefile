@@ -51,7 +51,7 @@ lake-summary: ## row counts per lake table + bytes downloaded
 	$(PY) -m harbor_haze.lake_summary
 
 # --- streaming stack (Docker) --------------------------------------------------------------
-.PHONY: up live down ps logs
+.PHONY: up live down ps logs reset-live
 up: ## Kafka + topics + console (http://localhost:8085)
 	$(COMPOSE) up -d --build kafka kafka-init console
 
@@ -66,6 +66,17 @@ ps: ## container status
 
 logs: ## follow logs, e.g. make logs s=producer-ais
 	$(COMPOSE) --profile live logs -f --tail=100 $(s)
+
+# The file sinks remember committed batches in lake/stream/*/_spark_metadata. Clearing the checkpoints alone
+# makes them skip every batch number they have seen, silently, so state, sinks and topics are cleared together.
+reset-live: ## stop the stack, delete Kafka's volume, stream checkpoints and lake/stream (asks first; CONFIRM=yes skips)
+	@echo "This stops the stack and deletes the Kafka volume (all topics), data/checkpoints and data/lake/stream."
+	@echo "lake/raw and lake/features are not touched."
+	@if [ "$(CONFIRM)" != "yes" ]; then read -r -p "Type yes to continue: " ans && [ "$$ans" = "yes" ] \
+		|| { echo "aborted, nothing changed"; exit 1; }; fi
+	$(COMPOSE) --profile live down --volumes
+	rm -rf data/checkpoints data/lake/stream
+	@echo "reset done; start again with make live"
 
 # --- quality gates -------------------------------------------------------------------------
 .PHONY: lint test check
