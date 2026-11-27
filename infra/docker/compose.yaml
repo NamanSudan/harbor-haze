@@ -1,17 +1,17 @@
 # Local stack. Run through the Makefile (`make up`, `make live`), which passes --env-file .env.
 name: harbor-haze
 
+x-env: &env
+  KAFKA_BOOTSTRAP: kafka:9092
+  AISSTREAM_API_KEY: ${AISSTREAM_API_KEY:-}
+  AIRNOW_API_KEY: ${AIRNOW_API_KEY:-}
+
 x-app: &app
   image: harbor-haze/app:dev
   build:
     context: ../..
     dockerfile: infra/docker/app/Dockerfile
-  environment:
-    KAFKA_BOOTSTRAP: kafka:9092
-    AISSTREAM_API_KEY: ${AISSTREAM_API_KEY:-}
-    AIRNOW_API_KEY: ${AIRNOW_API_KEY:-}
-    # Its own setting, not the laptop's SPARK_DRIVER_MEMORY (sized for the batch jobs)
-    SPARK_DRIVER_MEMORY: ${STREAM_DRIVER_MEMORY:-1g}
+  environment: *env
   volumes:
     - ../../config:/app/config:ro
     - ../../data:/app/data
@@ -84,15 +84,24 @@ services:
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.producers", "nws"]
 
+  # The streaming jobs get their own driver memory, not the laptop's SPARK_DRIVER_MEMORY (sized for batch jobs).
   stream-bronze:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.kafka_to_lake"]
+    environment:
+      <<: *env
+      SPARK_DRIVER_MEMORY: ${STREAM_BRONZE_MEMORY:-1g}   # heap after GC stays under 150 MB
 
   stream-vessels:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.vessel_stream"]
+    environment:
+      <<: *env
+      # Fails with OutOfMemoryError at 1g. At 3g the heap after GC is about 0.7-1.4 GB, at most 2.1 GB.
+      # Most of it is query plans, not data: each approximate distinct count carries hundreds of buffer columns.
+      SPARK_DRIVER_MEMORY: ${STREAM_VESSELS_MEMORY:-3g}
 
 volumes:
   kafka-data:
