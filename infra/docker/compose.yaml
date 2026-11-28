@@ -42,6 +42,8 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Without this the broker writes to /tmp inside the container and every `make down` loses all topics.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
@@ -49,6 +51,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
+    restart: unless-stopped
 
   kafka-init:
     <<: *app
@@ -67,6 +70,7 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+    restart: unless-stopped
 
   # --- live pipeline (profile "live") -------------------------------------------------
   producer-ais:
