@@ -70,11 +70,12 @@ logs: ## follow logs, e.g. make logs s=producer-ais
 # The file sinks remember committed batches in lake/stream/*/_spark_metadata. Clearing the checkpoints alone
 # makes them skip every batch number they have seen, silently, so state, sinks and topics are cleared together.
 reset-live: ## stop the stack, delete Kafka's volume, stream checkpoints and lake/stream (asks first; CONFIRM=yes skips)
-	@echo "This stops the stack and deletes the Kafka volume (all topics), data/checkpoints and data/lake/stream."
-	@echo "lake/raw and lake/features are not touched."
+	@echo "This stops the stack and deletes the Kafka volume harbor-haze_kafka-data (all topics), data/checkpoints and data/lake/stream."
+	@echo "Other volumes, lake/raw and lake/features are not touched."
 	@if [ "$(CONFIRM)" != "yes" ]; then read -r -p "Type yes to continue: " ans && [ "$$ans" = "yes" ] \
 		|| { echo "aborted, nothing changed"; exit 1; }; fi
-	$(COMPOSE) --profile live down --volumes
+	$(COMPOSE) --profile live down
+	docker volume rm -f harbor-haze_kafka-data
 	rm -rf data/checkpoints data/lake/stream
 	@echo "reset done; start again with make live"
 
