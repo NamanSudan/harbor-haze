@@ -179,6 +179,14 @@ def test_airnow_value_that_arrives_later_is_sent_again():
     assert len(sink.msgs) == 2
 
 
+@pytest.mark.parametrize("revised", [{"aqi": 48}, {"category": 2}])
+def test_airnow_revised_aqi_or_category_is_sent_again(revised):
+    seen, sink = Seen(), FakeSink()
+    first = {"raw": 11.4, "aqi": 47, "category": 1}
+    send_airnow_rows([airnow_row(**first)], seen, sink)
+    assert send_airnow_rows([airnow_row(**{**first, **revised})], seen, sink) == 1
+
+
 def test_seen_resends_a_value_that_changes_back():
     s = Seen()
     assert s.add("k", 1) and s.add("k", 2) and s.add("k", 1) and not s.add("k", 1)
@@ -271,11 +279,23 @@ def test_good_ais_frame_is_sent():
     assert sink.msgs[0][0] == TOPIC_AIS and sink.msgs[0][1] == "367000001"
 
 
-class FakeSocket:
-    """Sends its frames, then goes quiet without closing (the case that used to hang forever)."""
+class Stop(BaseException):
+    """Ends a producer loop from a test; not an Exception, so the producer lets it through."""
 
-    def __init__(self, frames):
-        self.frames = list(frames)
+
+def run_with_timeout(coro, seconds=5):
+    # a broken watchdog or retry loop then fails the test instead of hanging it
+    return asyncio.run(asyncio.wait_for(coro, seconds))
+
+
+CONFIRMATION = json.dumps({"MessageType": "SubscriptionConfirmation"})
+
+
+class FakeSocket:
+    """Sends its frames, then goes quiet without closing (the case that used to hang forever), or closes."""
+
+    def __init__(self, frames, close=False):
+        self.frames, self.close = list(frames), close
 
     async def __aenter__(self):
         return self
@@ -289,6 +309,10 @@ class FakeSocket:
     async def recv(self):
         if self.frames:
             return self.frames.pop(0)
+        if self.close:
+            import websockets
+
+            raise websockets.ConnectionClosedOK(None, None)
         await asyncio.sleep(3600)
 
 
@@ -303,23 +327,89 @@ def test_ais_silence_reconnects_and_bad_frames_do_not_stop_it(monkeypatch):
     def fake_connect(*args, **kwargs):
         connects.append(1)
         if len(connects) == 3:
-            raise asyncio.CancelledError  # end the test; not an Exception, so the producer lets it through
+            raise Stop
         if len(connects) == 2:
             raise OSError("connection refused")  # a failed reconnect is retried too
-        confirmation = json.dumps({"MessageType": "SubscriptionConfirmation"})
-        return FakeSocket([confirmation, b"not json", *BAD_FRAMES, json.dumps(POSITION)])
+        return FakeSocket([CONFIRMATION, b"not json", *BAD_FRAMES, json.dumps(POSITION)])
 
     real_sleep = asyncio.sleep
     monkeypatch.setattr(websockets, "connect", fake_connect)
     monkeypatch.setattr(producers.asyncio, "sleep", lambda s: real_sleep(0 if s < 3600 else s))
     sink = FakeSink()
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(producers.run_aisstream(cfg, sink))
+    with pytest.raises(Stop):
+        run_with_timeout(producers.run_aisstream(cfg, sink))
     assert len(connects) == 3
     assert [m[0] for m in sink.msgs] == [TOPIC_AIS]
 
 
+def test_ais_backoff_grows_until_data_flows(monkeypatch):
+    """Every reconnect waits; the wait doubles while no data comes and drops back to 1 s once it does."""
+    import websockets
+
+    monkeypatch.setenv("AISSTREAM_API_KEY", "test")
+    cfg = load_config()
+    cfg["live"]["aisstream"]["silence_seconds"] = 0.05
+    plan = [
+        OSError("connection refused"),
+        RuntimeError("unexpected handshake reply"),  # any error is retried, not only network ones
+        FakeSocket([CONFIRMATION, json.dumps(POSITION)]),  # data flows, then silence
+        FakeSocket([CONFIRMATION]),  # accepted but nothing sent: does not reset the wait
+        FakeSocket([CONFIRMATION], close=True),  # the server closes the socket
+        Stop(),
+    ]
+
+    def fake_connect(*args, **kwargs):
+        step = plan.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+    waits = []
+    real_sleep = asyncio.sleep
+
+    def fake_sleep(s):
+        if s < 3600:
+            waits.append(s)
+            return real_sleep(0)
+        return real_sleep(s)
+
+    monkeypatch.setattr(websockets, "connect", fake_connect)
+    monkeypatch.setattr(producers.asyncio, "sleep", fake_sleep)
+    with pytest.raises(Stop):
+        run_with_timeout(producers.run_aisstream(cfg, FakeSink()))
+    assert waits == [1, 2, 1, 2, 4]
+
+
 def test_ais_without_key_exits_at_once(monkeypatch):
+    import websockets
+
+    def fake_connect(*args, **kwargs):
+        raise Stop  # it tried to connect instead of exiting
+
     monkeypatch.delenv("AISSTREAM_API_KEY", raising=False)
+    monkeypatch.setattr(websockets, "connect", fake_connect)
     with pytest.raises(SystemExit):
         asyncio.run(producers.run_aisstream(load_config(), FakeSink()))
+
+
+class FullQueueProducer:
+    def __init__(self, fail_times):
+        self.fail_times, self.produced, self.polls = fail_times, [], []
+
+    def produce(self, topic, **kwargs):
+        if self.fail_times:
+            self.fail_times -= 1
+            raise BufferError("Local: Queue full")
+        self.produced.append(topic)
+
+    def poll(self, timeout):
+        self.polls.append(timeout)
+
+
+@pytest.mark.parametrize("fail_times, produced", [(1, [TOPIC_AIS]), (2, [])])
+def test_full_producer_queue_waits_once_then_drops_without_raising(fail_times, produced):
+    sink = producers.Sink(dry_run=True)
+    sink.dry_run, sink.p = False, FullQueueProducer(fail_times)
+    sink.send(TOPIC_AIS, "1", {"mmsi": 1})
+    assert sink.p.produced == produced
+    assert sink.p.polls[0] == 1
