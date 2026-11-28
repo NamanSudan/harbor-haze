@@ -81,16 +81,23 @@ so there is no cross-cell overcount. The counts are approximate with a tighter s
 ## Live data (`lake/stream/`, Kafka topics)
 
 - `stream/vessel_hourly` and `stream/bay_hourly` hold each hour once, after the watermark (15 minutes)
-  closes it. The first hour after a start is partial. `stream/bay_hourly` has the columns of
+  closes it, about 77 minutes after the hour starts. An hour in which the stack ran only part of the
+  time (the first hour after a start, or the hour in which it was stopped) lands like any other and is
+  not marked: ignore the first hour after a start, or compare `n_pings` with the neighbouring hours.
+  `stream/bay_hourly` has the columns of
   `features/bay_hourly` without `low_coverage`, and only hours that had pings. The live feed has far
   fewer pings per hour than the historical files, so compare vessel counts, not `n_pings`.
+- `stream-vessels` reads the vessel registry once when it starts. Vessels first seen live are counted
+  in `n_vessels` but not as cargo or tanker until `make registry` has picked up their `ais.static`
+  message and `stream-vessels` has been restarted (about 8 % low on cargo/tanker without it).
 - The topics `features.vessel_hourly` (key `cell_lat:cell_lon`) and `features.bay_hourly` (key: the
   hour) get the running values of the current hour every minute: keep the latest message per
   (hour, cell) or per hour.
 - `airnow.observations`: AirNow first publishes an hour without its raw concentration (`value` null)
   and fills it in one to three hours later. The producer sends a record again whenever `value`, `aqi`
   or `category` changes, so the same (`site_id`, `parameter`, `ts`) can appear more than once. Keep
-  the latest record per (`site_id`, `parameter`, `ts`) by Kafka offset (`partition`, `offset` in bronze).
+  the latest record per (`site_id`, `parameter`, `ts`) by Kafka offset (`partition`, `offset` in bronze). Kafka keeps its topics across
+  `make down`; offsets start again from 0 only after `make reset-live`, which clears `lake/stream/` too.
 - `stream/bronze` keeps every message as received, so it has these repeats too.
 - `make reset-live` clears the topics, the stream checkpoints and `lake/stream/` together. Don't
   delete the checkpoints on their own: the file sinks would then skip every batch number they have
