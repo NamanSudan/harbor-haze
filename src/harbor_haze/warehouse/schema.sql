@@ -2,9 +2,21 @@
 -- Rebuilt from scratch on every load (drop + create), so edit freely.
 -- Grain of fact_air_quality: one row per monitoring site x pollutant x UTC hour.
 
+DROP VIEW  IF EXISTS v_hourly_model;
 DROP VIEW  IF EXISTS v_pm25_model;
-DROP TABLE IF EXISTS fact_air_quality, dim_bay_activity, dim_vessel_activity, dim_weather, dim_smoke,
+DROP TABLE IF EXISTS fact_air_quality, fact_site_wind_hourly, fact_bay_activity_hourly,
+                     fact_vessel_activity_hourly, fact_weather_hourly, dim_smoke,
                      dim_time, dim_station, dim_parameter CASCADE;
+
+-- Design: a fact constellation. Several fact tables share the dimensions dim_time and dim_station:
+--   fact_air_quality            monitor x pollutant x hour (the outcome)
+--   fact_weather_hourly         airport weather per hour
+--   fact_site_wind_hourly       wind measured at the monitors, per hour (EPA, knots)
+--   fact_vessel_activity_hourly ship activity within radius_km of each monitor, per hour
+--   fact_bay_activity_hourly    whole-bay ship activity, per hour
+-- dim_smoke is a daily context table (one row per local day). The weather_key, smoke_key and vessel_key
+-- columns of fact_air_quality are convenience links to the matching row in those tables; joining on
+-- time_key (and station_key) gives the same result.
 
 CREATE TABLE dim_parameter (
     parameter_key  SMALLINT PRIMARY KEY,
@@ -47,7 +59,9 @@ CREATE TABLE dim_smoke (
 );
 
 -- Hourly weather per station, specials averaged into the hour.
-CREATE TABLE dim_weather (
+-- wind_calm: true only when every report in the hour that has a speed was calm; NULL when no report has a speed.
+-- wind_direction is NULL for calm, variable or unreported wind.
+CREATE TABLE fact_weather_hourly (
     weather_key             INTEGER PRIMARY KEY,
     wx_station              TEXT NOT NULL,
     time_key                BIGINT NOT NULL REFERENCES dim_time (time_key),
@@ -57,6 +71,7 @@ CREATE TABLE dim_weather (
     wind_speed              DOUBLE PRECISION,
     wind_gust               DOUBLE PRECISION,
     wind_direction          DOUBLE PRECISION, -- vector-averaged degrees
+    wind_calm               BOOLEAN,
     wind_u                  DOUBLE PRECISION, -- east component (blowing towards)
     wind_v                  DOUBLE PRECISION, -- north component (blowing towards)
     station_level_pressure  DOUBLE PRECISION,
@@ -68,7 +83,7 @@ CREATE TABLE dim_weather (
 
 -- Vessel activity within radius_km of a monitor, per hour. Derived from the 0.02 degree
 -- grid cells in features/vessel_hourly. n_vessels is a sum over cells (activity index).
-CREATE TABLE dim_vessel_activity (
+CREATE TABLE fact_vessel_activity_hourly (
     vessel_key         INTEGER PRIMARY KEY,
     station_key        INTEGER NOT NULL REFERENCES dim_station (station_key),
     time_key           BIGINT  NOT NULL REFERENCES dim_time (time_key),
@@ -92,7 +107,7 @@ CREATE TABLE dim_vessel_activity (
 
 -- Whole-bay activity per hour. Each vessel counted once per hour (real headcount, approximate).
 -- low_coverage = too few AIS pings that hour (an outage, not empty water).
-CREATE TABLE dim_bay_activity (
+CREATE TABLE fact_bay_activity_hourly (
     time_key           BIGINT PRIMARY KEY REFERENCES dim_time (time_key),
     n_pings            INTEGER,
     n_vessels          INTEGER,
@@ -110,14 +125,24 @@ CREATE TABLE dim_bay_activity (
     low_coverage       BOOLEAN
 );
 
+-- Wind measured at the monitors themselves (EPA `wind` rows). Speed is in KNOTS (EPA's unit); the airport
+-- table fact_weather_hourly is in m/s. NULL direction = calm, variable or not reported.
+CREATE TABLE fact_site_wind_hourly (
+    station_key       INTEGER NOT NULL REFERENCES dim_station (station_key),
+    time_key          BIGINT  NOT NULL REFERENCES dim_time (time_key),
+    wind_direction    DOUBLE PRECISION,       -- vector-averaged degrees
+    wind_speed_knots  DOUBLE PRECISION,
+    PRIMARY KEY (station_key, time_key)
+);
+
 CREATE TABLE fact_air_quality (
     fact_key       BIGSERIAL PRIMARY KEY,
     time_key       BIGINT   NOT NULL REFERENCES dim_time (time_key),
     station_key    INTEGER  NOT NULL REFERENCES dim_station (station_key),
     parameter_key  SMALLINT NOT NULL REFERENCES dim_parameter (parameter_key),
-    weather_key    INTEGER  REFERENCES dim_weather (weather_key),
+    weather_key    INTEGER  REFERENCES fact_weather_hourly (weather_key),
     smoke_key      INTEGER  REFERENCES dim_smoke (date_key),
-    vessel_key     INTEGER  REFERENCES dim_vessel_activity (vessel_key),
+    vessel_key     INTEGER  REFERENCES fact_vessel_activity_hourly (vessel_key),
     value          DOUBLE PRECISION,          -- PM2.5 in ug/m3, NO2 in ppb (see units)
     units          TEXT,
     n_poc          SMALLINT,                  -- instruments averaged into this value
@@ -126,5 +151,5 @@ CREATE TABLE fact_air_quality (
 
 CREATE INDEX ON fact_air_quality (station_key, time_key);
 CREATE INDEX ON fact_air_quality (parameter_key);
-CREATE INDEX ON dim_vessel_activity (time_key);
-CREATE INDEX ON dim_weather (time_key);
+CREATE INDEX ON fact_vessel_activity_hourly (time_key);
+CREATE INDEX ON fact_weather_hourly (time_key);

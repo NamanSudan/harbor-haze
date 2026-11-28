@@ -72,7 +72,7 @@ TABLE_COLUMNS = {
         "is_weekend_local",
     ],
     "dim_smoke": ["date_key", "date_local", "smoke_density", "smoke_polygons", "file_found"],
-    "dim_weather": [
+    "fact_weather_hourly": [
         "weather_key",
         "wx_station",
         "time_key",
@@ -82,6 +82,7 @@ TABLE_COLUMNS = {
         "wind_speed",
         "wind_gust",
         "wind_direction",
+        "wind_calm",
         "wind_u",
         "wind_v",
         "station_level_pressure",
@@ -89,10 +90,11 @@ TABLE_COLUMNS = {
         "visibility",
         "n_obs",
     ],
-    "dim_vessel_activity": ["vessel_key", "station_key", "time_key", "radius_km", "n_cells"]
+    "fact_vessel_activity_hourly": ["vessel_key", "station_key", "time_key", "radius_km", "n_cells"]
     + COUNT_COLS
     + ["mean_sog", "mean_sog_underway"],
-    "dim_bay_activity": ["time_key"] + COUNT_COLS + ["mean_sog", "mean_sog_underway", "low_coverage"],
+    "fact_site_wind_hourly": ["station_key", "time_key", "wind_direction", "wind_speed_knots"],
+    "fact_bay_activity_hourly": ["time_key"] + COUNT_COLS + ["mean_sog", "mean_sog_underway", "low_coverage"],
     "fact_air_quality": [
         "time_key",
         "station_key",
@@ -182,7 +184,7 @@ def build_dim_station(epa: pd.DataFrame, wx_labels: set[str]) -> pd.DataFrame:
     return st
 
 
-def build_dim_weather(ghcnh: pd.DataFrame, label_map: dict[str, str]) -> pd.DataFrame:
+def build_fact_weather(ghcnh: pd.DataFrame, label_map: dict[str, str]) -> pd.DataFrame:
     df = ghcnh.copy()
     df["wx_station"] = df["station"].astype(str).map(label_map)
     df = df.dropna(subset=["wx_station"])
@@ -195,12 +197,20 @@ def build_dim_weather(ghcnh: pd.DataFrame, label_map: dict[str, str]) -> pd.Data
     df["wind_u"] = -speed * np.sin(rad)
     df["wind_v"] = -speed * np.cos(rad)
 
+    # Calm only when every report in the hour that has a speed was calm; NULL when no report has a speed.
+    df["wind_calm"] = col(df, "wind_calm").astype("boolean")
+
+    def all_calm(x: pd.Series):
+        x = x.dropna()
+        return bool(x.all()) if len(x) else pd.NA
+
     g = df.groupby(["wx_station", "hour_utc"], as_index=False).agg(
         temperature=("temperature", "mean"),
         dew_point_temperature=("dew_point_temperature", "mean"),
         relative_humidity=("relative_humidity", "mean"),
         wind_speed=("wind_speed", "mean"),
         wind_gust=("wind_gust", "max"),
+        wind_calm=("wind_calm", all_calm),
         wind_u=("wind_u", "mean"),
         wind_v=("wind_v", "mean"),
         station_level_pressure=("station_level_pressure", "mean"),
@@ -212,6 +222,7 @@ def build_dim_weather(ghcnh: pd.DataFrame, label_map: dict[str, str]) -> pd.Data
     g["wind_direction"] = (np.degrees(np.arctan2(-g["wind_u"], -g["wind_v"])) % 360).where(
         np.hypot(g["wind_u"], g["wind_v"]) > 1e-9  # no usable bearing (all calm/variable) -> NULL
     )
+    g["wind_calm"] = g["wind_calm"].astype("boolean")
     g["time_key"] = time_key(g["hour_utc"])
     g = g.sort_values(["wx_station", "time_key"]).reset_index(drop=True)
     g.insert(0, "weather_key", np.arange(1, len(g) + 1))
@@ -232,7 +243,9 @@ def build_dim_smoke(hms: pd.DataFrame) -> pd.DataFrame:
     return s[TABLE_COLUMNS["dim_smoke"]].reset_index(drop=True)
 
 
-def build_dim_vessel(vessels: pd.DataFrame, stations: pd.DataFrame, radius_km: float = RADIUS_KM) -> pd.DataFrame:
+def build_fact_vessel_activity(
+    vessels: pd.DataFrame, stations: pd.DataFrame, radius_km: float = RADIUS_KM
+) -> pd.DataFrame:
     """Vessel activity within radius_km of each monitor, per UTC hour.
 
     n_vessels is summed over cells, so a ship that crosses two cells in one hour is counted
@@ -286,7 +299,7 @@ def build_dim_vessel(vessels: pd.DataFrame, stations: pd.DataFrame, radius_km: f
     return g
 
 
-def build_dim_bay(bay: pd.DataFrame) -> pd.DataFrame:
+def build_fact_bay_activity(bay: pd.DataFrame) -> pd.DataFrame:
     """Bay-wide vessel activity, one row per UTC hour (features/bay_hourly).
 
     Each vessel is counted once per hour, so unlike the per-monitor table these are real
@@ -305,6 +318,44 @@ def build_dim_bay(bay: pd.DataFrame) -> pd.DataFrame:
     g["low_coverage"] = col(g, "low_coverage").astype("boolean")
     g["time_key"] = time_key(g["hour_utc"])
     return g.drop_duplicates("time_key").sort_values("time_key").reset_index(drop=True)[cols + ["hour_utc"]]
+
+
+def build_fact_site_wind(epa: pd.DataFrame, stations: pd.DataFrame) -> pd.DataFrame:
+    """Wind measured at the monitors themselves (EPA `wind` rows), one row per monitor and UTC hour.
+
+    EPA stores speed and direction as separate rows; they are told apart by parameter name and units.
+    Speed stays in knots (EPA's unit; the airport weather table is in m/s). Where a monitor reports
+    both resultant and scalar values, the resultant ones are used. Direction is a vector average.
+    """
+    cols = ["station_key", "time_key", "wind_direction", "wind_speed_knots"]
+    w = epa[epa["param"] == "wind"].copy()
+    if w.empty:
+        return pd.DataFrame(columns=cols + ["hour_utc"])
+    name = col(w, "parameter_name").astype(str).str.lower()
+    units = col(w, "units").astype(str).str.lower()
+    w["kind"] = np.where(
+        name.str.contains("direction") | units.str.contains("degree"),
+        "dir",
+        np.where(name.str.contains("speed") | units.str.contains("knot"), "spd", None),
+    )
+    w["resultant"] = name.str.contains("resultant")
+    w = w.dropna(subset=["kind"])
+    w["hour_utc"] = to_utc_hour(w["ts_utc"])
+    w["value"] = pd.to_numeric(w["value"])
+    key = ["site_id", "hour_utc", "kind"]
+    has_res = w.groupby(key)["resultant"].transform("any")
+    w = w[~has_res | w["resultant"]]  # resultant if there is one, else scalar
+
+    spd = w[w["kind"] == "spd"].groupby(["site_id", "hour_utc"], as_index=False).agg(wind_speed_knots=("value", "mean"))
+    d = w[w["kind"] == "dir"].copy()
+    d["_u"], d["_v"] = np.sin(np.deg2rad(d["value"])), np.cos(np.deg2rad(d["value"]))
+    d = d.groupby(["site_id", "hour_utc"], as_index=False).agg(_u=("_u", "mean"), _v=("_v", "mean"))
+    d["wind_direction"] = (np.degrees(np.arctan2(d["_u"], d["_v"])) % 360).where(np.hypot(d["_u"], d["_v"]) > 1e-9)
+
+    g = spd.merge(d[["site_id", "hour_utc", "wind_direction"]], on=["site_id", "hour_utc"], how="outer")
+    g = g.merge(stations[["site_id", "station_key"]], on="site_id", how="inner")
+    g["time_key"] = time_key(g["hour_utc"])
+    return g.sort_values(["station_key", "time_key"]).reset_index(drop=True)[cols + ["hour_utc"]]
 
 
 def build_dim_time(hours: pd.Series) -> pd.DataFrame:
@@ -363,10 +414,11 @@ def build_all(tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     """tables: epa, ghcnh, hms, vessels (raw lake tables as DataFrames) -> warehouse tables."""
     label_map = classify_wx(tables["ghcnh"]["station"])
     stations = build_dim_station(tables["epa"], set(label_map.values()))
-    weather = build_dim_weather(tables["ghcnh"], label_map)
+    weather = build_fact_weather(tables["ghcnh"], label_map)
     smoke = build_dim_smoke(tables["hms"])
-    vessels = build_dim_vessel(tables["vessels"], stations)
-    bay = build_dim_bay(tables.get("bay"))
+    vessels = build_fact_vessel_activity(tables["vessels"], stations)
+    bay = build_fact_bay_activity(tables.get("bay"))
+    site_wind = build_fact_site_wind(tables["epa"], stations)
     fact = build_fact(tables["epa"], stations, weather, smoke, vessels)
 
     hours = pd.concat(
@@ -375,6 +427,9 @@ def build_all(tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
             weather["hour_utc"],
             pd.to_datetime(vessels["hour_utc"], utc=True) if len(vessels) else pd.Series(dtype="datetime64[ns, UTC]"),
             pd.to_datetime(bay["hour_utc"], utc=True) if len(bay) else pd.Series(dtype="datetime64[ns, UTC]"),
+            pd.to_datetime(site_wind["hour_utc"], utc=True)
+            if len(site_wind)
+            else pd.Series(dtype="datetime64[ns, UTC]"),
         ]
     )
     return {
@@ -382,9 +437,10 @@ def build_all(tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
         "dim_station": stations,
         "dim_time": build_dim_time(hours),
         "dim_smoke": smoke,
-        "dim_weather": weather,
-        "dim_vessel_activity": vessels,
-        "dim_bay_activity": bay,
+        "fact_weather_hourly": weather,
+        "fact_vessel_activity_hourly": vessels,
+        "fact_site_wind_hourly": site_wind,
+        "fact_bay_activity_hourly": bay,
         "fact_air_quality": fact,
     }
 
@@ -412,11 +468,12 @@ def read_lake(lake: str | Path) -> dict[str, pd.DataFrame]:
 def default_dsn() -> str:
     if os.environ.get("WAREHOUSE_DSN"):
         return os.environ["WAREHOUSE_DSN"]
-    user = os.environ.get("WAREHOUSE_USER", "harbor")
-    pw = os.environ.get("WAREHOUSE_PASSWORD", "harbor")
-    host = os.environ.get("WAREHOUSE_HOST", "localhost")
-    port = os.environ.get("WAREHOUSE_PORT", "5432")
-    db = os.environ.get("WAREHOUSE_DB", "harbor_haze")
+    # Same names as docker compose and .env.example, so moving the port in .env moves both.
+    user = os.environ.get("WAREHOUSE_PG_USER", "harbor")
+    pw = os.environ.get("WAREHOUSE_PG_PASSWORD", "harbor")
+    host = os.environ.get("WAREHOUSE_PG_HOST", "localhost")
+    port = os.environ.get("WAREHOUSE_PG_PORT", "5432")
+    db = os.environ.get("WAREHOUSE_PG_DB", "harbor_haze")
     return f"postgresql://{user}:{pw}@{host}:{port}/{db}"
 
 

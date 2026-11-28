@@ -67,6 +67,7 @@ services:
   # --- warehouse (Postgres star schema; load with `make warehouse-load`) -------------
   warehouse-pg:
     image: postgres:16
+    profiles: [warehouse]
     container_name: harbor-warehouse-pg
     environment:
       POSTGRES_USER: ${WAREHOUSE_PG_USER:-harbor}

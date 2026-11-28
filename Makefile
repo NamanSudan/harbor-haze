@@ -50,7 +50,7 @@ lake-summary: ## row counts per lake table + bytes downloaded
 # --- warehouse (Postgres star schema) ------------------------------------------------------
 .PHONY: warehouse-up warehouse-load warehouse-psql
 warehouse-up: ## start Postgres and wait until healthy
-	$(COMPOSE) up -d --wait warehouse-pg
+	$(COMPOSE) --profile warehouse up -d --wait warehouse-pg
 
 warehouse-load: warehouse-up ## lake -> Postgres star schema (drops and rebuilds the tables)
 	$(PY) -m harbor_haze.warehouse.build --lake data/lake
