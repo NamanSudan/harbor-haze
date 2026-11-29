@@ -19,6 +19,7 @@ import argparse
 import os
 import shutil
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -75,8 +76,15 @@ ORDER BY m.ts_utc
 """
 
 EXPERIMENT = "harbor-haze-no2"
-SERVE_TARGET, SERVE_WIND, SERVE_MODEL = "no2_lb_4009", "airport", "B"
-SERVE_DIR = DATA_DIR / "models" / "no2_lb_4009"
+# The API serves both airport-wind models side by side: A (no ships) drives the alert, B (with ships) is shown
+# next to it so the demo shows the finding. Only the main analysis (no season terms, default sector) is saved.
+SERVE_TARGET, SERVE_WIND, SERVE_MODELS = "no2_lb_4009", "airport", ("A", "B")
+MODELS_DIR = DATA_DIR / "models"
+
+
+def serve_dir(model: str):
+    """data/models/no2_lb_4009_A and _B: fixed paths the API container loads (data/ is mounted at /app/data)."""
+    return MODELS_DIR / f"{SERVE_TARGET}_{model}"
 
 
 # --------------------------------------------------------------------------- features
@@ -254,15 +262,17 @@ def log_run(mlflow, r: Result, X_example: pd.DataFrame, sector: tuple[float, flo
         mlflow.sklearn.log_model(r.pipe, name="model", signature=signature, input_example=X_example.head(5))
 
 
-def save_served_model(r: Result, X_example: pd.DataFrame) -> None:
+def save_served_model(r: Result, X_example: pd.DataFrame) -> Path:
     """A fixed path the API container can load (data/ is mounted at /app/data)."""
     import mlflow.sklearn
     from mlflow.models import infer_signature
 
-    if SERVE_DIR.exists():
-        shutil.rmtree(SERVE_DIR)
-    SERVE_DIR.parent.mkdir(parents=True, exist_ok=True)
-    mlflow.sklearn.save_model(r.pipe, str(SERVE_DIR), signature=infer_signature(X_example, r.pipe.predict(X_example)))
+    path = serve_dir(r.model)
+    if path.exists():
+        shutil.rmtree(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mlflow.sklearn.save_model(r.pipe, str(path), signature=infer_signature(X_example, r.pipe.predict(X_example)))
+    return path
 
 
 def results_table(results: list[Result]) -> str:
@@ -328,10 +338,9 @@ def main() -> None:
                 X_example = df[features(model, args.season)].head(50)
                 if mlflow:
                     log_run(mlflow, r, X_example, sector, args.folds)
-                serve = (target, wind, model) == (SERVE_TARGET, SERVE_WIND, SERVE_MODEL)
+                serve = (target, wind) == (SERVE_TARGET, SERVE_WIND) and model in SERVE_MODELS
                 if serve and sector == ONSHORE_SECTOR and args.season == "none":
-                    save_served_model(r, X_example)
-                    print(f"saved the serving model to {SERVE_DIR}")
+                    print(f"saved the serving model {model} to {save_served_model(r, X_example)}")
 
     table = results_table(results)
     out = DATA_DIR / ("model_results.md" if args.season == "none" else f"model_results_season_{args.season}.md")
