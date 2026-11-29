@@ -78,6 +78,19 @@ so there is no cross-cell overcount. The counts are approximate with a tighter s
 - A station can report more than once in an hour (routine plus special observations), so
   aggregate to the hour before joining on `hour_utc`.
 
+## Wind units
+
+Each source reports wind speed in its own unit:
+
+| Source | Column | Unit |
+|---|---|---|
+| `raw/ghcnh` (airport stations) | `wind_speed` | m/s |
+| `raw/epa_hourly/param=wind` (monitors) | `value` (parameter 61103) | knots (`units` = `Knots`) |
+| `weather.observations` (NWS, live) | `wind_speed_kmh` | km/h |
+
+Live wind has to be converted before it is compared with, or fed to, anything built on the
+historical tables: m/s = km/h / 3.6, knots = km/h / 1.852.
+
 ## Live data (`lake/stream/`, Kafka topics)
 
 - `stream/vessel_hourly` and `stream/bay_hourly` hold each hour once, after the watermark (15 minutes)
