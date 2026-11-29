@@ -61,6 +61,18 @@ warehouse-load: warehouse-up ## lake -> Postgres star schema (drops and rebuilds
 warehouse-psql: ## open psql in the warehouse database
 	docker exec -it harbor-warehouse-pg psql -U $${WAREHOUSE_PG_USER:-harbor} -d $${WAREHOUSE_PG_DB:-harbor_haze}
 
+# --- model (needs `make warehouse-load`) ---------------------------------------------------
+.PHONY: train train-season mlflow-ui
+train: ## NO2 models A (weather+time+smoke) vs B (+ anchored ships), MLflow runs, data/model_results.md
+	$(PY) -m harbor_haze.modeling.train
+
+train-season: ## robustness check: the same models with month, then year-month, in the baseline
+	$(PY) -m harbor_haze.modeling.train --season month
+	$(PY) -m harbor_haze.modeling.train --season year_month
+
+mlflow-ui: ## browse the MLflow runs at http://localhost:5000
+	.venv/bin/mlflow ui --backend-store-uri sqlite:///data/mlflow.db --port 5000
+
 # --- streaming stack (Docker) --------------------------------------------------------------
 .PHONY: up live down ps logs reset-live
 up: ## Kafka + topics + console (http://localhost:8085)
