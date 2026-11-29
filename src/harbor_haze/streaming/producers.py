@@ -17,6 +17,7 @@ import json
 import math
 import os
 import signal
+import sys
 import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
@@ -357,7 +358,7 @@ def main() -> None:
     setup_logging()
     cfg = load_config()
     sink = Sink(a.dry_run)
-    signal.signal(signal.SIGTERM, lambda *_: (sink.flush(), exit(0)))
+    signal.signal(signal.SIGTERM, lambda *_: (sink.flush(), sys.exit(0)))
     try:
         if a.source == "aisstream":
             asyncio.run(run_aisstream(cfg, sink))
