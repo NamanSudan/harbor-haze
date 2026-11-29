@@ -83,6 +83,7 @@ make up                    # Kafka + topics + console at http://localhost:8085
 make live                  # + live producers + streaming jobs
 make logs s=producer-ais   # follow one service
 make down
+make reset-live            # clean start: clears topics, stream checkpoints and data/lake/stream
 ```
 
 All ingestion jobs are idempotent: rerunning a window rebuilds the same partitions, and AIS days

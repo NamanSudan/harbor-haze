@@ -26,7 +26,7 @@ env: ## create .env from .env.example (never overwrites)
 	@test -f .env && echo ".env exists, leaving it alone" || (cp .env.example .env && echo "created .env; add your API keys")
 
 # --- historical ingestion (batch) ----------------------------------------------------------
-.PHONY: ingest ingest-ais ingest-epa ingest-weather ingest-smoke vessel-features lake-summary
+.PHONY: ingest ingest-ais ingest-epa ingest-weather ingest-smoke vessel-features registry lake-summary
 ingest: ingest-epa ingest-weather ingest-smoke ingest-ais vessel-features ## every historical source for WINDOW (dev|full)
 
 ingest-ais: ## NOAA MarineCadastre AIS -> lake/raw/ais (Spark)
@@ -44,6 +44,9 @@ ingest-smoke: ## NOAA HMS smoke polygons -> lake/raw/hms_smoke
 vessel-features: ## lake/raw/ais -> lake/features/vessel_hourly + bay_hourly + vessel registry (Spark)
 	$(PY) -m harbor_haze.ingestion.vessel_batch
 
+registry: ## refresh the vessel registry (history + live ais.static); restart stream-vessels to pick it up
+	$(PY) -m harbor_haze.ingestion.vessel_batch --registry-only
+
 lake-summary: ## row counts per lake table + bytes downloaded
 	$(PY) -m harbor_haze.lake_summary
 
@@ -59,7 +62,7 @@ warehouse-psql: ## open psql in the warehouse database
 	docker exec -it harbor-warehouse-pg psql -U $${WAREHOUSE_PG_USER:-harbor} -d $${WAREHOUSE_PG_DB:-harbor_haze}
 
 # --- streaming stack (Docker) --------------------------------------------------------------
-.PHONY: up live down ps logs
+.PHONY: up live down ps logs reset-live
 up: ## Kafka + topics + console (http://localhost:8085)
 	$(COMPOSE) up -d --build kafka kafka-init console
 
@@ -74,6 +77,18 @@ ps: ## container status
 
 logs: ## follow logs, e.g. make logs s=producer-ais
 	$(COMPOSE) --profile live logs -f --tail=100 $(s)
+
+# The file sinks remember committed batches in lake/stream/*/_spark_metadata. Clearing the checkpoints alone
+# makes them skip every batch number they have seen, silently, so state, sinks and topics are cleared together.
+reset-live: ## stop the stack, delete Kafka's volume, stream checkpoints and lake/stream (asks first; CONFIRM=yes skips)
+	@echo "This stops the stack and deletes the Kafka volume harbor-haze_kafka-data (all topics), data/checkpoints and data/lake/stream."
+	@echo "Other volumes, lake/raw and lake/features are not touched."
+	@if [ "$(CONFIRM)" != "yes" ]; then read -r -p "Type yes to continue: " ans && [ "$$ans" = "yes" ] \
+		|| { echo "aborted, nothing changed"; exit 1; }; fi
+	$(COMPOSE) --profile live down
+	docker volume rm -f harbor-haze_kafka-data
+	rm -rf data/checkpoints data/lake/stream
+	@echo "reset done; start again with make live"
 
 # --- quality gates -------------------------------------------------------------------------
 .PHONY: lint test check
