@@ -25,6 +25,14 @@ def get_spark(app: str, kafka: bool = False) -> SparkSession:
     )
     if kafka:
         builder = builder.config("spark.jars.packages", KAFKA_PACKAGE)
+        # A streaming job runs several queries a minute and the UI keeps the last 1000 of each kind by default.
+        # With the large vessel-feature plans that history grows the heap by about 400 MB every 30 minutes until
+        # it runs out; a short history keeps it flat.
+        builder = (
+            builder.config("spark.sql.ui.retainedExecutions", "20")
+            .config("spark.ui.retainedJobs", "50")
+            .config("spark.ui.retainedStages", "50")
+        )
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     return spark

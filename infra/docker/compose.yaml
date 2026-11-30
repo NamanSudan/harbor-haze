@@ -1,22 +1,26 @@
 # Local stack. Run through the Makefile (`make up`, `make live`), which passes --env-file .env.
 name: harbor-haze
 
+x-env: &env
+  KAFKA_BOOTSTRAP: kafka:9092
+  AISSTREAM_API_KEY: ${AISSTREAM_API_KEY:-}
+  AIRNOW_API_KEY: ${AIRNOW_API_KEY:-}
+
 x-app: &app
   image: harbor-haze/app:dev
   build:
     context: ../..
     dockerfile: infra/docker/app/Dockerfile
-  environment:
-    KAFKA_BOOTSTRAP: kafka:9092
-    AISSTREAM_API_KEY: ${AISSTREAM_API_KEY:-}
-    AIRNOW_API_KEY: ${AIRNOW_API_KEY:-}
-    SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-4g}
+  environment: *env
   volumes:
     - ../../config:/app/config:ro
     - ../../data:/app/data
   depends_on:
     kafka-init:
       condition: service_completed_successfully
+  # Comes back after any exit, a Docker restart included, until `make down`. Docker waits longer before each
+  # restart (from 0.1 s, doubling, at most 1 min) while a container keeps exiting within 10 s, so a producer
+  # without its API key (it exits at once with a clear message) retries about once a minute, not in a tight loop.
   restart: unless-stopped
 
 services:
@@ -38,6 +42,8 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Without this the broker writes to /tmp inside the container and every `make down` loses all topics.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
@@ -45,6 +51,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
+    restart: unless-stopped
 
   kafka-init:
     <<: *app
@@ -63,34 +70,62 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+    restart: unless-stopped
+
+  # --- warehouse (Postgres star schema; load with `make warehouse-load`) -------------
+  warehouse-pg:
+    image: postgres:16
+    profiles: [warehouse]
+    container_name: harbor-warehouse-pg
+    environment:
+      POSTGRES_USER: ${WAREHOUSE_PG_USER:-harbor}
+      POSTGRES_PASSWORD: ${WAREHOUSE_PG_PASSWORD:-harbor}
+      POSTGRES_DB: ${WAREHOUSE_PG_DB:-harbor_haze}
+    ports:
+      - "${WAREHOUSE_PG_PORT:-5432}:5432"
+    volumes:
+      - warehouse-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WAREHOUSE_PG_USER:-harbor} -d ${WAREHOUSE_PG_DB:-harbor_haze}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   # --- live pipeline (profile "live") -------------------------------------------------
   producer-ais:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.producers", "aisstream"]
-    restart: on-failure:3   # exits fast with a clear message when its API key is missing
 
   producer-airnow:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.producers", "airnow"]
-    restart: on-failure:3   # exits fast with a clear message when its API key is missing
 
   producer-nws:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.producers", "nws"]
 
+  # The streaming jobs get their own driver memory, not the laptop's SPARK_DRIVER_MEMORY (sized for batch jobs).
   stream-bronze:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.kafka_to_lake"]
+    environment:
+      <<: *env
+      SPARK_DRIVER_MEMORY: ${STREAM_BRONZE_MEMORY:-1g}   # heap after GC stays under 150 MB
 
   stream-vessels:
     <<: *app
     profiles: [live]
     command: ["python", "-m", "harbor_haze.streaming.vessel_stream"]
+    environment:
+      <<: *env
+      # Fails with OutOfMemoryError at 1g. At 3g the heap after GC is about 0.7-1.4 GB, at most 2.1 GB.
+      # Most of it is query plans, not data: each approximate distinct count carries hundreds of buffer columns.
+      SPARK_DRIVER_MEMORY: ${STREAM_VESSELS_MEMORY:-3g}
 
 volumes:
   kafka-data:
+  warehouse-data:

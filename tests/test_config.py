@@ -22,14 +22,20 @@ def test_window_days_rejects_reversed_span():
 
 
 def test_topics_file_lists_every_topic_the_code_uses():
+    from harbor_haze.streaming import kafka_to_lake, producers, vessel_stream
+
     names = {t["name"] for t in yaml.safe_load(open(ROOT / "config/kafka/topics.yaml"))["topics"]}
-    assert {
-        "ais.positions",
-        "ais.static",
-        "airnow.observations",
-        "weather.observations",
-        "features.vessel_hourly",
-    } <= names
+    used = {
+        producers.TOPIC_AIS,
+        producers.TOPIC_AIS_STATIC,
+        producers.TOPIC_AIRNOW,
+        producers.TOPIC_WEATHER,
+        vessel_stream.TOPIC_VESSEL_HOURLY,
+        vessel_stream.TOPIC_BAY_HOURLY,
+        *kafka_to_lake.TOPICS,
+    }
+    assert "features.bay_hourly" in used
+    assert used <= names
 
 
 def test_haversine_known_distance():

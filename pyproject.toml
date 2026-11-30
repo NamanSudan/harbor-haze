@@ -14,6 +14,9 @@ dependencies = [
     "confluent-kafka",
     "pyshp",
     "shapely",
+    "psycopg[binary]>=3.3.9",
+    "scikit-learn>=1.9.1",
+    "mlflow>=3.18.0",
 ]
 
 [dependency-groups]

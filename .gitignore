@@ -30,3 +30,7 @@ crash.log
 .DS_Store
 .idea/
 .vscode/
+
+# mlflow (runs are kept under data/)
+mlruns/
+mlartifacts/

@@ -44,9 +44,31 @@ and keeps only the study area.
 Vessel features are computed by one function (`src/harbor_haze/features.py`) for both the
 historical backfill and the live stream, so training and serving see the same features.
 
+## Hypothesis
+
+On onshore wind (from the anchorage, S-SW of the Long Beach monitor), more cargo and tanker ships at anchor means higher NO2 at Long Beach (monitor 4009). On offshore wind, and at the Compton monitor (1302), it should not. The model compares weather + time against the same plus anchored-ship counts.
+
+## Warehouse
+
+A Postgres star schema (fact constellation) built from the lake: five fact tables sharing `dim_time` and `dim_station`, plus `dim_parameter` and `dim_smoke`. Two views are the modeling interface:
+
+- `v_hourly_model`: one row per hour (4,368 rows). NO2 at Long Beach and Compton, PM2.5, bay-wide anchored cargo/tanker count, airport wind, monitor wind, calm flag.
+- `v_pm25_model`: one row per PM2.5 reading.
+
+```bash
+make warehouse-up      # Postgres in Docker
+make warehouse-load    # lake -> tables -> views, one transaction
+make warehouse-psql    # SQL prompt; src/harbor_haze/warehouse/queries.sql has examples
+```
+
+Rules baked into the load: all joins in UTC (local time kept in `dim_time`); ship counts are NULL, not 0, in the 106 low-AIS-coverage hours; wind direction is NULL when calm; monitor wind is in knots, airport wind in m/s.
+
+Key numbers: 27,831 fact rows; 4,326 NO2 hours at Long Beach, of which 4,215 have wind measured at the monitor (2,849 with airport wind); anchored cargo/tanker ships in the bay average 49.7 in 2021 and 13.3 in 2024, so compare within a year.
+
 ## Quick start
 
-Requirements: Docker, [uv](https://docs.astral.sh/uv/), Java 17 (for Spark on the host), GNU make, Terraform (repo owner only).
+Requirements: Docker, [uv](https://docs.astral.sh/uv/), Java 17 (for Spark on the host; if `java -version`
+is not 17, set `JAVA_HOME` in `.env`), GNU make, Terraform (repo owner only).
 
 ```bash
 make setup                 # .venv from uv.lock + git hooks
@@ -61,10 +83,12 @@ make up                    # Kafka + topics + console at http://localhost:8085
 make live                  # + live producers + streaming jobs
 make logs s=producer-ais   # follow one service
 make down
+make reset-live            # clean start: clears topics, stream checkpoints and data/lake/stream
 ```
 
 All ingestion jobs are idempotent: rerunning a window rebuilds the same partitions, and AIS days
-already in the lake are skipped unless `--force` is passed.
+already in the lake (a partition with readable parquet files and at least one row) are skipped
+unless `--force` is passed.
 
 ## Repository layout
 
@@ -82,8 +106,14 @@ tests/             unit tests (no network, Spark in local mode)
 
 ## How we work
 
-- `main` is protected: every change lands through a pull request with one approving review and
-  green CI (lint, tests, secret scan, image build, Terraform validate).
+- **`dev`** is where work is integrated and tested; **`main`** holds the deliverable.
+  Branch off `dev` (`feat/...`, `fix/...`), open a PR into `dev`, and get one teammate's approval.
+  PRs into `dev` are squash-merged. When `dev` is ready, a PR from `dev` into `main` promotes it with a
+  merge commit, so the two branches keep one history.
+- Nobody commits or pushes straight to `dev` or `main`. GitHub branch protection requires a PR with one
+  approval and green checks before anything merges into either branch. CI (`branch-policy`) fails PRs that
+  break the flow, and the git hooks from `make setup` stop direct pushes locally. Every PR also needs green lint, tests, secret scan, image build and
+  Terraform validate.
 - One issue per task, labelled by lane (`lane: ingestion`, `lane: warehouse`, `lane: modeling`, ...).
 - Keys live only in `.env` (gitignored). `make setup` installs pre-commit hooks that block
   private keys and secrets.
