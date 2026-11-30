@@ -126,6 +126,35 @@ services:
       # Most of it is query plans, not data: each approximate distinct count carries hundreds of buffer columns.
       SPARK_DRIVER_MEMORY: ${STREAM_VESSELS_MEMORY:-3g}
 
+  # --- API + alert page (profiles "live" and "app"; `make app` starts only these two) ----------------
+  # They read data/lake/stream and data/models (from `make train`) through the data/ mount; no Kafka needed.
+  api:
+    image: harbor-haze/app:dev
+    build:
+      context: ../..
+      dockerfile: infra/docker/app/Dockerfile
+    profiles: [live, app]
+    command: ["uvicorn", "harbor_haze.serving.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - ../../config:/app/config:ro
+      - ../../data:/app/data
+    ports:
+      - "${API_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  ui:
+    image: harbor-haze/app:dev
+    profiles: [live, app]
+    command: ["streamlit", "run", "src/harbor_haze/serving/app.py", "--server.port", "8501",
+              "--server.address", "0.0.0.0", "--server.headless", "true", "--browser.gatherUsageStats", "false"]
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "${UI_PORT:-8501}:8501"
+    depends_on:
+      - api
+    restart: unless-stopped
+
 volumes:
   kafka-data:
   warehouse-data:

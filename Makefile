@@ -74,12 +74,15 @@ mlflow-ui: ## browse the MLflow runs at http://localhost:5000
 	.venv/bin/mlflow ui --backend-store-uri sqlite:///data/mlflow.db --port 5000
 
 # --- streaming stack (Docker) --------------------------------------------------------------
-.PHONY: up live down ps logs reset-live
+.PHONY: up live down ps logs reset-live app
 up: ## Kafka + topics + console (http://localhost:8085)
 	$(COMPOSE) up -d --build kafka kafka-init console
 
-live: ## up + live producers + Spark streaming jobs (needs API keys in .env)
+live: ## up + live producers + Spark streaming jobs + API and alert page (needs API keys in .env)
 	$(COMPOSE) --profile live up -d --build
+
+app: ## only the API (http://localhost:8000/docs) and alert page (http://localhost:8501); needs make train
+	$(COMPOSE) --profile app up -d --build api ui
 
 down: ## stop everything (keeps the Kafka volume)
 	$(COMPOSE) --profile live down

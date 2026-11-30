@@ -16,6 +16,7 @@ where the wind blows FROM, so wind from 150-210 degrees carries air from the anc
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 from dataclasses import dataclass
@@ -85,6 +86,28 @@ MODELS_DIR = DATA_DIR / "models"
 def serve_dir(model: str):
     """data/models/no2_lb_4009_A and _B: fixed paths the API container loads (data/ is mounted at /app/data)."""
     return MODELS_DIR / f"{SERVE_TARGET}_{model}"
+
+
+SERVE_META = MODELS_DIR / f"{SERVE_TARGET}_meta.json"
+
+
+def serving_meta(df: pd.DataFrame, results: dict[str, Result], sector: tuple[float, float]) -> dict:
+    """What the API needs besides the models: the alert threshold and the range the models were trained on."""
+    y, ships = df[SERVE_TARGET], df["n_cargo_tanker_anchored"]
+    ts = pd.to_datetime(df["ts_utc"], utc=True)
+    return {
+        "target": SERVE_TARGET,
+        "wind_source": SERVE_WIND,
+        "onshore_sector": list(sector),
+        "elevated_from_ppb": round(float(y.quantile(0.9)), 1),  # 90th percentile of observed hourly NO2
+        "no2_median_ppb": round(float(y.median()), 1),
+        "anchored_range": {
+            k: float(ships.quantile(q)) for k, q in [("min", 0), ("p10", 0.1), ("p90", 0.9), ("max", 1)]
+        },
+        "cv_mae": {m: r.metrics for m, r in results.items()},
+        "n_rows": int(len(df)),
+        "trained_on": [ts.min().isoformat(), ts.max().isoformat()],
+    }
 
 
 # --------------------------------------------------------------------------- features
@@ -320,7 +343,7 @@ def main() -> None:
     raw = load_hourly(args.dsn or default_dsn())
     mlflow = None if args.no_mlflow else setup_mlflow()
 
-    results = []
+    results, served = [], {}
     for wind in args.winds:
         featured = add_features(raw, *WIND_SOURCES[wind], sector=sector)
         for target in args.targets:
@@ -341,6 +364,10 @@ def main() -> None:
                 serve = (target, wind) == (SERVE_TARGET, SERVE_WIND) and model in SERVE_MODELS
                 if serve and sector == ONSHORE_SECTOR and args.season == "none":
                     print(f"saved the serving model {model} to {save_served_model(r, X_example)}")
+                    served[model] = r
+                    if set(served) == set(SERVE_MODELS):
+                        SERVE_META.write_text(json.dumps(serving_meta(df, served, sector), indent=2) + "\n")
+                        print(f"saved the alert threshold and training ranges to {SERVE_META}")
 
     table = results_table(results)
     out = DATA_DIR / ("model_results.md" if args.season == "none" else f"model_results_season_{args.season}.md")
