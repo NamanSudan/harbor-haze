@@ -68,7 +68,7 @@ def lake(tmp_path):
     )
     nws = [
         dict(station="KLGB", ts=(H0 + pd.Timedelta(minutes=m)).isoformat(), wind_direction_deg=d, wind_speed_kmh=s)
-        for m, d, s in [(53, 200.0, 18.0), (113, None, 0.0), (173, 300.0, 10.8), (233, 310.0, 7.2)]
+        for m, d, s in [(53, 200.0, 18.0), (113, 0.0, 0.0), (173, 300.0, 10.8), (233, 310.0, 7.2)]
     ] + [dict(station="KLAX", ts=H0.isoformat(), wind_direction_deg=90.0, wind_speed_kmh=50.0)]
     write_bronze(lake, "weather.observations", nws)
     bay = lake / "stream" / "bay_hourly"
@@ -116,7 +116,7 @@ def test_wind_is_converted_and_calm_is_kept(lake):
     assert len(wind) == 4  # KLAX ignored
     w = live.wind_for_hour(wind, H0)
     assert w["direction_deg"] == 200.0 and w["speed_ms"] == pytest.approx(5.0)
-    calm = live.wind_for_hour(wind, H0 + pd.Timedelta(hours=1))
+    calm = live.wind_for_hour(wind, H0 + pd.Timedelta(hours=1))  # NWS sends calm as 0 deg, 0 km/h
     assert calm["direction_deg"] is None and calm["speed_ms"] == 0.0
     assert live.wind_for_hour(wind, H0 + pd.Timedelta(hours=9)) is None  # nothing within 90 minutes
 

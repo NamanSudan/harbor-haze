@@ -98,6 +98,8 @@ def wind_series(nws: pd.DataFrame, station: str = WIND_STATION) -> pd.DataFrame:
     w["wind_direction"] = pd.to_numeric(w["wind_direction_deg"], errors="coerce")
     w["wind_speed_ms"] = pd.to_numeric(w["wind_speed_kmh"], errors="coerce") / 3.6
     w = w.dropna(subset=["wind_speed_ms"])
+    # NWS reports calm as direction 0 with speed 0; in training, calm hours have no direction (lgb_wind_calm)
+    w.loc[w["wind_speed_ms"].eq(0), "wind_direction"] = np.nan
     # direction is only usable when known, or when the air is calm (speed 0): then it is "no direction"
     w = w[w["wind_direction"].notna() | w["wind_speed_ms"].eq(0)]
     return w.sort_values("ts").drop_duplicates("ts", keep="last")[["ts", "wind_direction", "wind_speed_ms"]]
