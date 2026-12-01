@@ -4,7 +4,7 @@
 
 We join vessel positions (AIS) to nearby air-quality monitors and test whether vessel activity
 (how many ships, how fast, anchored or underway, what type) improves hourly PM2.5 and NO2
-prediction beyond weather, road traffic and wildfire smoke. The same pipeline runs on live data
+prediction beyond weather and wildfire smoke. The same pipeline runs on live data
 to drive a prototype early-warning alert based on AirNow AQI categories.
 
 ## Data
@@ -27,6 +27,20 @@ and keeps only the study area.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  H["Historical sources<br/>AIS, EPA, weather, NOAA smoke"] --> B["Spark batch jobs<br/>ingest + vessel features"]
+  L["Live sources<br/>AISStream, AirNow, NWS"] --> K["Kafka + Spark streaming<br/>hourly vessel features"]
+  B --> D[("Parquet lake<br/>raw, features, stream")]
+  K --> D
+  D --> W["Warehouse<br/>Postgres, 9 tables, 2 model views"]
+  W --> M["Model<br/>hourly NO2 + MLflow runs"]
+  M --> A["API + alert page<br/>predicted NO2"]
+  K -. live features .-> A
+```
+
+The same pipeline in more detail, batch on the left and live on the right:
+
 ```
  historical (batch, Spark)                                live (streaming)
  ─────────────────────────                                ────────────────
@@ -47,6 +61,7 @@ historical backfill and the live stream, so training and serving see the same fe
 ## Hypothesis
 
 On onshore wind (from the anchorage, S-SW of the Long Beach monitor), more cargo and tanker ships at anchor means higher NO2 at Long Beach (monitor 4009). On offshore wind, and at the Compton monitor (1302), it should not. The model compares weather + time against the same plus anchored-ship counts.
+Road traffic is not in the data, so it is not controlled for.
 
 ## Warehouse
 
@@ -97,6 +112,9 @@ config/            study area, windows, source URLs, Kafka topics
 src/harbor_haze/
   ingestion/       historical loaders (AIS, EPA, GHCN-Hourly, HMS) and batch vessel features
   streaming/       live producers, topic creation, Spark Structured Streaming jobs
+  warehouse/       Postgres star schema, loader, model views, example queries
+  modeling/        NO2 models A vs B, weekly blocked CV, MLflow runs
+  serving/         live API (FastAPI) and alert page (Streamlit)
   features.py      vessel features shared by batch and streaming
 infra/
   docker/          compose stack and the pipeline image
