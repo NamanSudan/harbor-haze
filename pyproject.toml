@@ -17,10 +17,18 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "scikit-learn>=1.9.1",
     "mlflow>=3.18.0",
+    "fastapi>=0.165.0",
+    "uvicorn>=0.55.0",
+    "streamlit>=1.67.0",
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "pre-commit"]
+dev = [
+    "pytest",
+    "ruff",
+    "pre-commit",
+    "httpx>=0.29.0",
+]
 
 [build-system]
 requires = ["hatchling"]
