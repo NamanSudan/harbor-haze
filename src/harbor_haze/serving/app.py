@@ -118,13 +118,17 @@ def page() -> None:
     if hist and hist["hours"]:
         h = pd.DataFrame(
             {
-                "hour": [pd.Timestamp(r["hour_utc"]).tz_convert("America/Los_Angeles") for r in hist["hours"]],
+                # one label per hour (sorts in time order), so the charts show whole hours, not 5-minute ticks
+                "hour (PT)": [
+                    pd.Timestamp(r["hour_utc"]).tz_convert("America/Los_Angeles").strftime("%m-%d %H:00")
+                    for r in hist["hours"]
+                ],
                 "model A (no ships)": [r["predicted_no2_ppb"]["A"] for r in hist["hours"]],
                 "model B (with ships)": [r["predicted_no2_ppb"]["B"] for r in hist["hours"]],
                 "observed": [r.get("observed_no2_ppb") for r in hist["hours"]],
                 "ships at anchor": [r["ships"]["anchored_cargo_tanker"] for r in hist["hours"]],
             }
-        ).set_index("hour")
+        ).set_index("hour (PT)")
         left, right = st.columns([2, 1])
         left.subheader("NO2 at Long Beach, last 24 hours (ppb)")
         left.line_chart(h[["observed", "model A (no ships)", "model B (with ships)"]])
