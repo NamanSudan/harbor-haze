@@ -161,3 +161,77 @@ def test_predict_explains_what_is_missing(tmp_path, monkeypatch):
     r = client.get("/predict")
     assert r.status_code == 503 and "make train" in r.json()["detail"]
     assert client.get("/health").json()["models_loaded"] is False
+
+
+# --------------------------------------------------------------------------- partial hours, weekday, alert, staleness
+def test_hours_next_to_a_gap_are_dropped(tmp_path):
+    bay = tmp_path / "stream" / "bay_hourly"
+    bay.mkdir(parents=True)
+    hours = [H0 + pd.Timedelta(hours=h) for h in (0, 1, 2, 5, 6, 7)]  # stopped during 2, started again during 5
+    pd.DataFrame({"hour_utc": [h.tz_localize(None) for h in hours], "n_cargo_tanker_anchored": 10}).to_parquet(
+        bay / "part-0.parquet"
+    )
+    kept = live.read_bay_hourly(tmp_path).hour_utc.tolist()
+    assert kept == [H0 + pd.Timedelta(hours=h) for h in (1, 6, 7)]  # 7 is the newest hour, so it stays
+
+
+def test_weekday_is_monday_zero_and_hour_is_pacific():
+    sunday_noon, monday_midnight = (
+        pd.Timestamp("2026-11-29 20:00", tz="UTC"),
+        pd.Timestamp("2026-11-30 08:00", tz="UTC"),
+    )
+    hours = pd.DataFrame({"hour_utc": [sunday_noon, monday_midnight], "n_cargo_tanker_anchored": [10, 10]})
+    wind = pd.DataFrame(
+        {
+            "ts": pd.DatetimeIndex([sunday_noon, monday_midnight]) + pd.Timedelta(minutes=53),
+            "wind_direction": 200.0,
+            "wind_speed_ms": 3.0,
+        }
+    )
+    x = live.model_input(hours, wind)
+    assert x.dow_local.tolist() == [6, 0] and x.hour_local.tolist() == [12, 0]  # as dim_time: Monday = 0
+
+
+class Const:
+    def __init__(self, v):
+        self.v = v
+
+    def predict(self, X):
+        return np.full(len(X), self.v)
+
+
+def test_alert_comes_from_model_a(lake):
+    meta = {"anchored_range": {"min": 0, "max": 100}, "elevated_from_ppb": 20.0}
+    row = api.predict_rows(live.snapshot(lake)["inputs"].tail(1), {"A": Const(25.0), "B": Const(5.0)}, meta)[0]
+    assert row["alert"]["level"] == "Elevated" and row["predicted_no2_ppb"]["B_minus_A"] == -20.0
+
+
+def test_elevated_threshold_is_the_top_10_percent_of_model_a(models):
+    meta = json.loads(mt.SERVE_META.read_text())
+    assert meta["elevated_from_ppb"] != meta["no2_p90_measured_ppb"]
+    m = api.load_models()[0]["A"]
+    df = hourly(14)
+    df["lgb_wind_direction"], df["lgb_wind_speed_ms"] = df.site_wind_direction, df.site_wind_speed_knots / 1.94
+    df = mt.usable_rows(mt.add_features(df, "lgb_wind_direction", "lgb_wind_speed_ms"), "no2_lb_4009")
+    assert meta["elevated_from_ppb"] == round(float(np.quantile(m.predict(df[mt.FEATURES["A"]]), 0.9)), 1)
+
+
+def test_predict_says_what_is_stale(lake, models, monkeypatch):
+    monkeypatch.setattr(api, "lake_dir", lake)
+    client = TestClient(api.app)
+    monkeypatch.setattr(api, "now_utc", lambda: H0 + pd.Timedelta(hours=4, minutes=20))  # normal lag
+    p = client.get("/predict").json()
+    assert (p["hour_age_h"], p["hour_stale"], p["data"]["stale"]) == (1.3, False, [])
+    no2, pm25 = p["observed"]["category_now"]
+    assert (no2["parameter"], no2["name"], pm25["parameter"]) == ("NO2", "Good", "PM2.5")
+    assert no2["hour_utc"] == (H0 + pd.Timedelta(hours=1)).isoformat()  # AQI known before the raw value
+    monkeypatch.setattr(api, "now_utc", lambda: H0 + pd.Timedelta(hours=30))  # the stack was off for a day
+    p = client.get("/predict").json()
+    assert p["hour_stale"] and p["data"]["stale"] == ["ships", "wind", "airnow"]
+
+
+def test_predictions_below_zero_are_floored(lake):
+    meta = {"anchored_range": {"min": 0, "max": 100}, "elevated_from_ppb": 20.0}
+    row = api.predict_rows(live.snapshot(lake)["inputs"].tail(1), {"A": Const(-2.1), "B": Const(2.0)}, meta)[0]
+    assert row["predicted_no2_ppb"] == {"A": 0.0, "B": 2.0, "B_minus_A": 2.0} and row["floored_at_zero"] == ["A"]
+    assert row["alert"]["level"] == "Good"

@@ -51,13 +51,21 @@ def read_bronze(topic: str, lake: Path = LAKE, days: int = DAYS) -> pd.DataFrame
 
 
 def read_bay_hourly(lake: Path = LAKE) -> pd.DataFrame:
-    """Finished hours of bay-wide ship counts, oldest first. The first hour of the table is partial and dropped."""
+    """Finished hours of bay-wide ship counts, oldest first, without the partial hours around a stop.
+
+    The stack starts and stops in the middle of an hour, and those hours land with too few pings but are not
+    marked. So an hour is dropped when the hour before it is missing (the first hour after a start or a gap),
+    and when the hour after it is missing, unless it is the newest hour (the hour in which the stack stopped).
+    """
     df = _read_parquet_dirs([lake / "stream" / "bay_hourly"])
     if df.empty:
         return df
     df["hour_utc"] = pd.to_datetime(df["hour_utc"], utc=True)
-    df = df.sort_values("hour_utc").drop_duplicates("hour_utc", keep="last").reset_index(drop=True)
-    return df.iloc[1:].reset_index(drop=True)  # the stack started during the first hour: partial counts
+    df = df.sort_values("hour_utc", kind="stable").drop_duplicates("hour_utc", keep="last").reset_index(drop=True)
+    hour = pd.Timedelta(hours=1)
+    after_gap = df.hour_utc.diff().ne(hour)  # also true for the first row
+    before_gap = df.hour_utc.diff(-1).ne(-hour) & df.index.to_series().lt(len(df) - 1)
+    return df[~after_gap & ~before_gap].reset_index(drop=True)
 
 
 def airnow_latest(air: pd.DataFrame) -> pd.DataFrame:
@@ -87,6 +95,18 @@ def latest_observed(air: pd.DataFrame, site: str, parameter: str) -> dict | None
         "unit": r.get("unit"),
         "aqi": None if pd.isna(r.get("aqi")) else int(r.get("aqi")),
     }
+
+
+def latest_category(air: pd.DataFrame, site: str, parameter: str) -> dict | None:
+    """Most recent hour with an AQI category (AirNow sends the AQI before the raw value)."""
+    if air.empty or "category" not in air:
+        return None
+    rows = air[(air.site_id == site) & (air.parameter == parameter) & air["category"].notna()]
+    if rows.empty:
+        return None
+    r = rows.sort_values("ts").iloc[-1]
+    return {"parameter": parameter, "hour_utc": r.ts.isoformat(), "aqi": None if pd.isna(r.aqi) else int(r.aqi),
+            "category": int(r.category)}  # fmt: skip
 
 
 def wind_series(nws: pd.DataFrame, station: str = WIND_STATION) -> pd.DataFrame:

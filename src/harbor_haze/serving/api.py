@@ -20,10 +20,18 @@ from fastapi import FastAPI, HTTPException, Query
 from harbor_haze.common import LAKE
 from harbor_haze.modeling import train as mt
 from harbor_haze.serving import live
-from harbor_haze.serving.alerts import alert_level
+from harbor_haze.serving.alerts import AIRNOW_CATEGORY, alert_level
 
 app = FastAPI(title="harbor-haze NO2 alert", version="0.1.0")
 DESCRIPTIONS = {"A": "weather + time of day (no ships)", "B": "A + anchored cargo/tanker ships"}
+# An input is stale when it is older than this (hours, by its timestamp). An hour of ships lands about 77 minutes
+# after it starts, so the newest one is normally 1.3-2.3 h old; NWS reports hourly; AirNow lags 1-3 hours.
+STALE_AFTER_H = {"ships": 2.5, "wind": 2.0, "airnow": 4.0}
+
+
+def now_utc() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
 
 # Module-level so tests can point them at a temporary lake and model folder.
 lake_dir: Path = LAKE
@@ -53,7 +61,9 @@ def predict_rows(inputs: pd.DataFrame, models: dict, meta: dict) -> list[dict]:
     lo, hi = meta["anchored_range"]["min"], meta["anchored_range"]["max"]
     out = []
     for i, r in inputs.reset_index(drop=True).iterrows():
-        a, b = float(preds["A"][i]), float(preds["B"][i])
+        raw_a, raw_b = float(preds["A"][i]), float(preds["B"][i])
+        # A linear model goes below 0 in strong wind (-2.7 ppb per m/s); a concentration can't, so floor at 0.
+        a, b = max(raw_a, 0.0), max(raw_b, 0.0)
         ships = float(r.n_cargo_tanker_anchored)
         out.append(
             {
@@ -73,6 +83,7 @@ def predict_rows(inputs: pd.DataFrame, models: dict, meta: dict) -> list[dict]:
                     "from_anchorage": bool(r.onshore),
                 },
                 "predicted_no2_ppb": {"A": round(a, 1), "B": round(b, 1), "B_minus_A": round(b - a, 1)},
+                "floored_at_zero": [m for m, v in (("A", raw_a), ("B", raw_b)) if v < 0],
                 "alert": alert_level(a, meta.get("elevated_from_ppb")),
             }
         )
@@ -84,6 +95,11 @@ def _observed(air: pd.DataFrame) -> dict:
     return {
         "no2": live.latest_observed(air, live.SITE, "NO2"),
         "pm25": live.latest_observed(air, live.SITE, "PM2.5"),
+        "category_now": [
+            c | {"name": AIRNOW_CATEGORY.get(c["category"], str(c["category"]))}
+            for param in ("NO2", "PM2.5")
+            if (c := live.latest_category(air, live.SITE, param))
+        ],
         "no2_other_sites": [
             o | {"site_name": o.get("site_name") or name}
             for site, name in sites.items()
@@ -93,11 +109,20 @@ def _observed(air: pd.DataFrame) -> dict:
 
 
 def _freshness(snap: dict) -> dict:
+    """Newest timestamp of each input, and which inputs are missing or older than STALE_AFTER_H."""
     hours, wind, air = snap["hours"], snap["wind"], snap["air"]
+    last = {
+        "ships": None if hours.empty else hours.hour_utc.max(),
+        "wind": None if wind.empty else wind.ts.max(),
+        "airnow": None if air.empty else air.ts.max(),
+    }
+    now = now_utc()
+    stale = [k for k, ts in last.items() if ts is None or (now - ts) / pd.Timedelta(hours=1) > STALE_AFTER_H[k]]
     return {
-        "ships_last_hour_utc": None if hours.empty else hours.hour_utc.max().isoformat(),
-        "wind_last_report_utc": None if wind.empty else wind.ts.max().isoformat(),
-        "airnow_last_hour_utc": None if air.empty else air.ts.max().isoformat(),
+        "ships_last_hour_utc": None if last["ships"] is None else last["ships"].isoformat(),
+        "wind_last_report_utc": None if last["wind"] is None else last["wind"].isoformat(),
+        "airnow_last_hour_utc": None if last["airnow"] is None else last["airnow"].isoformat(),
+        "stale": stale,
     }
 
 
@@ -107,6 +132,7 @@ def _model_info(meta: dict) -> dict:
         "wind_source": "Long Beach airport (NWS KLGB), m/s",
         "onshore_sector_deg": meta["onshore_sector"],
         "elevated_from_ppb": meta.get("elevated_from_ppb"),
+        "no2_p90_measured_ppb": meta.get("no2_p90_measured_ppb"),
         "anchored_range_in_training": meta["anchored_range"],
         "models": {m: DESCRIPTIONS[m] for m in mt.SERVE_MODELS},
         "cv_mae_ppb": {m: round(v["mae_all"], 2) for m, v in meta["cv_mae"].items()},
@@ -135,9 +161,12 @@ def predict() -> dict:
         raise HTTPException(
             503,
             "no finished hour with ships and wind yet: an hour reaches stream/bay_hourly about 77 minutes "
-            "after it starts, and the first hour after `make live` is skipped (partial)",
+            "after it starts, and the first hour after a start or a gap is skipped (partial)",
         )
     latest = predict_rows(snap["inputs"].tail(1), models, meta)[0]
+    age_h = (now_utc() - snap["inputs"].ts_utc.iloc[-1]) / pd.Timedelta(hours=1)
+    latest["hour_age_h"] = round(age_h, 1)
+    latest["hour_stale"] = age_h > STALE_AFTER_H["ships"]
     return latest | {"observed": _observed(snap["air"]), "data": _freshness(snap), "model": _model_info(meta)}
 
 

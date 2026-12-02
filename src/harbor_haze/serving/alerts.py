@@ -2,8 +2,9 @@
 
 The official level is the EPA Air Quality Index category for NO2 (the categories AirNow reports). Long Beach
 NO2 is almost always inside "Good" (up to 53 ppb), so an extra early-warning tier, "Elevated", marks a
-"Good" hour whose prediction is in the top 10 % of historical Long Beach NO2 (the 90th percentile is computed
-by `make train` and saved next to the models).
+"Good" hour whose prediction is in the top 10 % of model A's own predictions on the training hours (computed by
+`make train` and saved next to the models). It cannot be the top 10 % of measured NO2: the model never predicts
+that high, because a model without the hour-to-hour noise has a narrower range than the measurements.
 """
 
 from __future__ import annotations
@@ -18,6 +19,9 @@ AQI_NO2 = [
     (float("inf"), "Hazardous"),
 ]
 ELEVATED = "Elevated"
+# AirNow's category numbers, the same for every pollutant
+AIRNOW_CATEGORY = {1: "Good", 2: "Moderate", 3: "Unhealthy for Sensitive Groups", 4: "Unhealthy",
+                   5: "Very Unhealthy", 6: "Hazardous"}  # fmt: skip
 
 
 def aqi_category(no2_ppb: float) -> str:
