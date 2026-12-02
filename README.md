@@ -122,6 +122,15 @@ infra/
 tests/             unit tests (no network, Spark in local mode)
 ```
 
+## Documentation
+
+- [Architecture](docs/architecture.md): every component, the code that implements it, and a diagram.
+- [Data layout](docs/data-layout.md): every dataset in the lake, Kafka and the warehouse: grain, keys,
+  partitions, time zones, writers and readers.
+- [Live operations](docs/live-operations.md): starting, checking, stopping and recovering the live stack.
+- [Live features](docs/live-features.md): how an hour of live features is computed and how it matches
+  the batch features.
+
 ## How we work
 
 - **`dev`** is where work is integrated and tested; **`main`** holds the deliverable.
