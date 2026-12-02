@@ -18,7 +18,7 @@ REFRESH = "60s"
 
 LEVEL_STYLE = {  # AirNow colours for the AQI categories; Elevated sits inside Good
     "Good": ("#00a651", "Good"),
-    "Elevated": ("#b5a800", "Elevated (Good, but in the top 10 % for Long Beach)"),
+    "Elevated": ("#b5a800", "Elevated (Good, but in the model's top 10 %)"),
     "Moderate": ("#e6b800", "Moderate"),
     "Unhealthy for Sensitive Groups": ("#ff7e00", "Unhealthy for Sensitive Groups"),
     "Unhealthy": ("#ff0000", "Unhealthy"),
@@ -68,10 +68,27 @@ def page() -> None:
         st.warning(err)
         health, _ = get("/health")
         if health:
-            st.json(health)
+            d = health["data"]
+            st.caption(
+                f"Models loaded: {'yes' if health['models_loaded'] else 'no'} · ships up to the hour starting "
+                f"{local(d['ships_last_hour_utc'])} · wind report {local(d['wind_last_report_utc'])} · AirNow up to "
+                f"{local(d['airnow_last_hour_utc'])}"
+            )
         return
 
     pred, alert, ships, wind = p["predicted_no2_ppb"], p["alert"], p["ships"], p["wind"]
+    stale_names = {"ships": "ships (AIS)", "wind": "wind (NWS)", "airnow": "measured air quality (AirNow)"}
+    if p["hour_stale"]:
+        st.warning(
+            f"Out of date: the newest hour with both ships and wind started {p['hour_age_h']:.1f} hours ago "
+            f"({p['hour_local']} PT). An hour normally appears about 77 minutes after it starts. "
+            "Check that the live stack is running (`make ps`)."
+        )
+    if p["data"]["stale"]:
+        st.warning(
+            "No recent data from: " + ", ".join(stale_names[k] for k in p["data"]["stale"]) + ". See the times at "
+            "the bottom of the page."
+        )
     colour, label = LEVEL_STYLE.get(alert["level"], ("#666", alert["level"]))
     st.markdown(
         f"<div style='background:{colour};color:white;padding:14px 18px;border-radius:8px;font-size:1.3em'>"
@@ -81,9 +98,18 @@ def page() -> None:
     )
     st.caption(
         f"Alert from model A. EPA AQI category for NO2: {alert['aqi_category']} (Good is up to 53 ppb). "
-        f"'Elevated' marks a Good hour at or above {alert['elevated_from']} ppb, the 90th percentile of "
-        "Long Beach NO2 in fall 2021 and 2024."
+        f"'Elevated' marks a Good hour at or above {alert['elevated_from']} ppb: the top 10 % of model A's "
+        "predictions for fall 2021 and 2024. In those hours the measured NO2 was in its own top 10 % "
+        f"(above {p['model']['no2_p90_measured_ppb']} ppb) about three times as often as in other hours. "
+        "Model trained on Sep-Nov: in late November it under-predicted by 2-5 ppb, so in December expect "
+        "the prediction to run low."
     )
+    now = p["observed"]["category_now"]
+    if now:
+        st.write(
+            "**Measured now** (AirNow AQI category at the same monitor): "
+            + " · ".join(f"{c['parameter']} {c['name']} (AQI {c['aqi']}, {local(c['hour_utc'])})" for c in now)
+        )
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Cargo/tanker ships at anchor", f"{ships['anchored_cargo_tanker']:.0f}")
@@ -95,6 +121,12 @@ def page() -> None:
         delta=f"{pred['B_minus_A']:+.1f} ppb vs A",
         delta_color="off",
     )
+    c3.caption("B - A is not a ship effect: B's ship term picked up the fall season trend in training.")
+    if p["floored_at_zero"]:
+        st.caption(
+            f"Model {' and '.join(p['floored_at_zero'])} predicted below 0 ppb (the linear model goes below 0 in "
+            "strong wind), so it is shown as 0."
+        )
     observed_metric(c4, "Observed NO2", p["observed"]["no2"], "ppb")
     observed_metric(c5, "Observed PM2.5", p["observed"]["pm25"], "µg/m³")
 
@@ -148,11 +180,11 @@ def page() -> None:
     st.info(
         "**What the study found (task B).** In fall 2021 and 2024, adding the anchored-ship count changed the "
         f"cross-validated error of these airport-wind models only from {mae['A']} to {mae['B']} ppb, the gain was "
-        "no larger when the wind blew from the anchorage, and the Compton control (no ships nearby) gained as "
-        "much. Once month was added to the baseline the gain disappeared at both sites: it was the 2021 queue's "
-        "seasonal timing, not a ship effect. So model A drives the alert and model B is shown for comparison. "
-        "This does not rule out a ship contribution to NO2; the anchored count is just not a useful hourly "
-        "predictor at this monitor."
+        "no larger when the wind blew from the anchorage, and the Compton monitor (on the same wind from the "
+        "anchorage, but twice as far away) gained as much. Once month was added to the baseline the gain "
+        "disappeared at both sites: it was the 2021 queue's seasonal timing, not a ship effect. So model A "
+        "drives the alert and model B is shown for comparison. This does not rule out a ship contribution to "
+        "NO2; the anchored count is just not a useful hourly predictor at this monitor."
     )
 
     d = p["data"]

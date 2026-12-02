@@ -95,11 +95,15 @@ def serving_meta(df: pd.DataFrame, results: dict[str, Result], sector: tuple[flo
     """What the API needs besides the models: the alert threshold and the range the models were trained on."""
     y, ships = df[SERVE_TARGET], df["n_cargo_tanker_anchored"]
     ts = pd.to_datetime(df["ts_utc"], utc=True)
+    pred_a = results["A"].pipe.predict(df[FEATURES["A"]])
     return {
         "target": SERVE_TARGET,
         "wind_source": SERVE_WIND,
         "onshore_sector": list(sector),
-        "elevated_from_ppb": round(float(y.quantile(0.9)), 1),  # 90th percentile of observed hourly NO2
+        # The alert's "Elevated" tier: the top 10 % of model A's predictions on the training hours. Model A never
+        # predicts as high as the measured 90th percentile, so a threshold there could never fire.
+        "elevated_from_ppb": round(float(np.quantile(pred_a, 0.9)), 1),
+        "no2_p90_measured_ppb": round(float(y.quantile(0.9)), 1),
         "no2_median_ppb": round(float(y.median()), 1),
         "anchored_range": {
             k: float(ships.quantile(q)) for k, q in [("min", 0), ("p10", 0.1), ("p90", 0.9), ("max", 1)]
