@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 820" width="1180" height="820" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+  <title id="t">harbor-haze system architecture</title>
+  <desc id="d">Historical sources are loaded by batch jobs into a Parquet lake, then into a Postgres warehouse that feeds model training with MLflow. Live sources go through three producers into Kafka; two Spark Structured Streaming jobs write the stream part of the lake, which the FastAPI service reads together with the trained models; the Streamlit alert page calls the API.</desc>
+  <style>
+    .bg{fill:#ffffff}
+    .lane{fill:#f6f8fa;stroke:#d0d7de}
+    .box{fill:#ffffff;stroke-width:1.6}
+    .b{stroke:#0969da}
+    .l{stroke:#1a7f37}
+    .s{stroke:#bc4c00}
+    .n{stroke:#8c959f}
+    .lake{fill:#ddf4ff;stroke:#54aeff;stroke-width:1.6}
+    .cell{fill:#ffffff;stroke:#54aeff}
+    .h{font-size:15px;font-weight:600;fill:#1f2328}
+    .t{font-size:13px;fill:#1f2328}
+    .m{font-size:12.5px;fill:#59636e;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace}
+    .g{font-size:12px;fill:#59636e}
+    .lt{font-size:12px;font-weight:600;letter-spacing:.08em;fill:#59636e}
+    .ttl{font-size:20px;font-weight:600;fill:#1f2328}
+    .a{fill:none;stroke-width:1.7}
+    .ab{stroke:#0969da}.al{stroke:#1a7f37}.as{stroke:#bc4c00}.an{stroke:#6e7781}
+    .hb{fill:#0969da}.hl{fill:#1a7f37}.hs{fill:#bc4c00}.hn{fill:#6e7781}
+    .d{stroke-dasharray:6 5}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#0d1117}
+      .lane{fill:#151b23;stroke:#30363d}
+      .box{fill:#0d1117}
+      .b{stroke:#4493f8}.l{stroke:#3fb950}.s{stroke:#f0883e}.n{stroke:#6e7681}
+      .lake{fill:#0c2d4b;stroke:#388bfd}
+      .cell{fill:#0d1117;stroke:#388bfd}
+      .h,.t,.ttl{fill:#e6edf3}
+      .m,.g,.lt{fill:#9198a1}
+      .ab{stroke:#4493f8}.al{stroke:#3fb950}.as{stroke:#f0883e}.an{stroke:#9198a1}
+      .hb{fill:#4493f8}.hl{fill:#3fb950}.hs{fill:#f0883e}.hn{fill:#9198a1}
+    }
+  </style>
+  <defs>
+    <marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="hb" d="M0 0L10 5L0 10z"/></marker>
+    <marker id="ml" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="hl" d="M0 0L10 5L0 10z"/></marker>
+    <marker id="ms" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="hs" d="M0 0L10 5L0 10z"/></marker>
+    <marker id="mn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="hn" d="M0 0L10 5L0 10z"/></marker>
+  </defs>
+
+  <rect class="bg" width="1180" height="820"/>
+  <text class="ttl" x="24" y="36">harbor-haze: from ship positions and air-quality feeds to an hourly NO2 alert</text>
+
+  <!-- lanes -->
+  <rect class="lane" x="10" y="56" width="870" height="196" rx="10"/>
+  <text class="lt" x="24" y="76">HISTORICAL (BATCH)</text>
+  <rect class="lane" x="10" y="518" width="870" height="204" rx="10"/>
+  <text class="lt" x="24" y="537">LIVE (STREAMING, make live)</text>
+  <rect class="lane" x="898" y="56" width="272" height="666" rx="10"/>
+  <text class="lt" x="912" y="76">MODEL AND SERVING</text>
+
+  <!-- ===== batch row ===== -->
+  <rect class="box b" x="24" y="88" width="180" height="148" rx="8"/>
+  <text class="h" x="38" y="112">Historical sources</text>
+  <text class="t" x="38" y="136">MarineCadastre AIS</text>
+  <text class="t" x="38" y="156">EPA AQS hourly</text>
+  <text class="t" x="38" y="176">GHCN-Hourly weather</text>
+  <text class="t" x="38" y="196">NOAA HMS smoke</text>
+  <text class="g" x="38" y="222">files over HTTPS</text>
+
+  <rect class="box b" x="236" y="88" width="196" height="148" rx="8"/>
+  <text class="h" x="250" y="112">Batch jobs</text>
+  <text class="m" x="250" y="130">make ingest</text>
+  <text class="t" x="250" y="152">ais_history · Spark</text>
+  <text class="t" x="250" y="170">epa_hourly · Spark</text>
+  <text class="t" x="250" y="188">ghcnh · pyarrow</text>
+  <text class="t" x="250" y="206">hms_smoke · shapely</text>
+  <text class="t" x="250" y="224">vessel_batch · Spark</text>
+
+  <rect class="box b" x="470" y="88" width="236" height="148" rx="8"/>
+  <text class="h" x="484" y="112">Warehouse · Postgres</text>
+  <text class="m" x="484" y="130">make warehouse-load</text>
+  <text class="t" x="484" y="152">5 fact + 4 dimension tables</text>
+  <text class="t" x="484" y="170">views v_hourly_model,</text>
+  <text class="t" x="484" y="188">v_pm25_model</text>
+  <text class="g" x="484" y="222">loader: pandas, hourly joins in UTC</text>
+
+  <!-- ===== lake ===== -->
+  <rect class="lake" x="236" y="280" width="630" height="198" rx="10"/>
+  <text class="h" x="670" y="303">Parquet lake</text>
+  <text class="m" x="778" y="303">data/lake/</text>
+
+  <rect class="cell" x="246" y="314" width="196" height="156" rx="6"/>
+  <text class="h" x="258" y="334">raw/</text>
+  <text class="m" x="258" y="354">ais/</text>
+  <text class="m" x="258" y="372">epa_hourly/</text>
+  <text class="m" x="258" y="390">ghcnh/</text>
+  <text class="m" x="258" y="408">hms_smoke/</text>
+  <text class="m" x="258" y="426">vessel_registry/</text>
+  <text class="g" x="258" y="444">history + live ais.static</text>
+  <text class="g" x="258" y="460">(make registry)</text>
+
+  <rect class="cell" x="452" y="314" width="196" height="156" rx="6"/>
+  <text class="h" x="464" y="334">features/</text>
+  <text class="m" x="464" y="354">vessel_hourly/</text>
+  <text class="g" x="464" y="371">one row per cell and hour</text>
+  <text class="m" x="464" y="394">bay_hourly/</text>
+  <text class="g" x="464" y="411">one row per hour, whole bay</text>
+
+  <rect class="cell" x="658" y="314" width="198" height="156" rx="6"/>
+  <text class="h" x="670" y="334">stream/</text>
+  <text class="m" x="670" y="354">bronze/</text>
+  <text class="g" x="670" y="371">every live message, as received</text>
+  <text class="m" x="670" y="394">vessel_hourly/</text>
+  <text class="m" x="670" y="412">bay_hourly/</text>
+  <text class="g" x="670" y="429">each hour once, when closed</text>
+
+  <!-- ===== live row ===== -->
+  <rect class="box l" x="24" y="546" width="180" height="162" rx="8"/>
+  <text class="h" x="38" y="570">Live sources</text>
+  <text class="t" x="38" y="594">AISStream</text>
+  <text class="g" x="38" y="610">WebSocket, study bbox</text>
+  <text class="t" x="38" y="634">AirNow API</text>
+  <text class="g" x="38" y="650">polled every 15 min</text>
+  <text class="t" x="38" y="674">NWS API (KLGB, KLAX)</text>
+  <text class="g" x="38" y="690">polled every 10 min</text>
+
+  <rect class="box l" x="236" y="546" width="180" height="162" rx="8"/>
+  <text class="h" x="250" y="570">Producers</text>
+  <text class="g" x="250" y="588">3 containers</text>
+  <text class="m" x="250" y="612">producer-ais</text>
+  <text class="m" x="250" y="632">producer-airnow</text>
+  <text class="m" x="250" y="652">producer-nws</text>
+  <text class="g" x="250" y="682">flat JSON, keyed by</text>
+  <text class="g" x="250" y="698">vessel, site or station</text>
+
+  <rect class="box l" x="452" y="546" width="190" height="162" rx="8"/>
+  <text class="h" x="466" y="570">Kafka (one broker)</text>
+  <text class="m" x="466" y="592">features.vessel_hourly</text>
+  <text class="m" x="466" y="610">features.bay_hourly</text>
+  <text class="m" x="466" y="636">ais.positions</text>
+  <text class="m" x="466" y="654">ais.static</text>
+  <text class="m" x="466" y="672">airnow.observations</text>
+  <text class="m" x="466" y="690">weather.observations</text>
+
+  <rect class="box l" x="678" y="546" width="188" height="92" rx="8"/>
+  <text class="h" x="692" y="568">stream-vessels</text>
+  <text class="g" x="692" y="586">Spark Structured Streaming</text>
+  <text class="g" x="692" y="604">dedup, 15-min watermark,</text>
+  <text class="g" x="692" y="622">1-hour windows</text>
+
+  <rect class="box l" x="678" y="652" width="188" height="56" rx="8"/>
+  <text class="h" x="692" y="674">stream-bronze</text>
+  <text class="g" x="692" y="694">4 input topics, as received</text>
+
+  <rect class="box n" x="452" y="748" width="190" height="56" rx="8"/>
+  <text class="h" x="466" y="771">Redpanda Console</text>
+  <text class="g" x="466" y="791">browse topics, :8085</text>
+
+  <!-- ===== serving column ===== -->
+  <rect class="box s" x="912" y="88" width="244" height="148" rx="8"/>
+  <text class="h" x="926" y="112">Model training</text>
+  <text class="m" x="926" y="130">make train</text>
+  <text class="t" x="926" y="152">A: weather + time + smoke</text>
+  <text class="t" x="926" y="170">B: A + anchored ships, x onshore</text>
+  <text class="t" x="926" y="188">MLflow runs, weekly CV</text>
+  <text class="g" x="926" y="210">served models and threshold:</text>
+  <text class="m" x="926" y="227">data/models/</text>
+
+  <rect class="box s" x="912" y="336" width="244" height="118" rx="8"/>
+  <text class="h" x="926" y="360">API · FastAPI</text>
+  <text class="m" x="926" y="378">:8000</text>
+  <text class="m" x="926" y="402">/predict /history /health</text>
+  <text class="g" x="926" y="426">reads lake/stream and</text>
+  <text class="g" x="926" y="442">data/models; no Kafka</text>
+
+  <rect class="box s" x="912" y="566" width="244" height="110" rx="8"/>
+  <text class="h" x="926" y="590">Alert page · Streamlit</text>
+  <text class="m" x="926" y="608">:8501</text>
+  <text class="g" x="926" y="632">AQI category + Elevated tier,</text>
+  <text class="g" x="926" y="648">refreshes every 60 s</text>
+
+  <!-- ===== arrows: batch ===== -->
+  <path class="a ab" d="M204 162H234" marker-end="url(#mb)"/>
+  <path class="a ab" d="M318 236V312" marker-end="url(#mb)"/>
+  <path class="a ab" d="M410 236V258H520V312" marker-end="url(#mb)"/>
+  <path class="a ab" d="M600 314V238" marker-end="url(#mb)"/>
+  <text class="g" x="608" y="268">raw/ + features/</text>
+  <path class="a ab" d="M706 162H910" marker-end="url(#mb)"/>
+  <text class="g" x="724" y="154">v_hourly_model</text>
+
+  <!-- ===== arrows: live ===== -->
+  <path class="a al" d="M204 627H234" marker-end="url(#ml)"/>
+  <path class="a al" d="M416 627H450" marker-end="url(#ml)"/>
+  <path class="a al" d="M642 632H676" marker-end="url(#ml)"/>
+  <path class="a al" d="M678 600H644" marker-end="url(#ml)"/>
+  <path class="a al" d="M642 682H676" marker-end="url(#ml)"/>
+  <path class="a al" d="M772 546V472" marker-end="url(#ml)"/>
+  <path class="a al" d="M866 682H884V446H858" marker-end="url(#ml)"/>
+  <path class="a al" d="M547 708V746" marker-end="url(#ml)"/>
+  <!-- registry, read once when stream-vessels starts -->
+  <path class="a an d" d="M420 470V494H712V544" marker-end="url(#mn)"/>
+  <text class="g" x="452" y="510">vessel registry, read at start</text>
+
+  <!-- ===== arrows: serving ===== -->
+  <path class="a as" d="M1034 236V334" marker-end="url(#ms)"/>
+  <text class="g" x="1042" y="282">models A, B</text>
+  <text class="g" x="1042" y="298">+ metadata</text>
+  <path class="a as" d="M866 395H910" marker-end="url(#ms)"/>
+  <path class="a as" d="M1034 454V564" marker-end="url(#ms)"/>
+  <text class="g" x="1042" y="514">HTTP JSON</text>
+
+  <!-- legend -->
+  <g transform="translate(912 748)">
+    <path class="a ab" d="M0 8H28"/><text class="g" x="36" y="12">batch</text>
+    <path class="a al" d="M90 8H118"/><text class="g" x="126" y="12">live</text>
+    <path class="a as" d="M0 32H28"/><text class="g" x="36" y="36">model and serving</text>
+    <path class="a an d" d="M0 56H28"/><text class="g" x="36" y="60">read once at start</text>
+  </g>
+</svg>

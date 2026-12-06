@@ -118,3 +118,8 @@ def test_season_terms_absorb_a_month_trend_that_ships_only_proxy():
     a_m, b_m = (mt.evaluate(f, "no2_lb_4009", "site", m, season="month") for m in ("A", "B"))
     assert abs(b_m.metrics["mae_all"] - a_m.metrics["mae_all"]) < 0.05  # with them the gain is gone
     assert "month_local" in mt.features("B", "month") and "month_local" not in mt.FEATURES["B"]
+
+
+def test_both_airport_models_get_their_own_serving_folder():
+    assert mt.SERVE_MODELS == ("A", "B") and mt.SERVE_WIND == "airport"
+    assert mt.serve_dir("A") != mt.serve_dir("B") and mt.serve_dir("A").name == "no2_lb_4009_A"
