@@ -22,8 +22,8 @@ to drive a prototype early-warning alert based on AirNow AQI categories.
 The study area, time windows and every URL live in [`config/sources.yaml`](config/sources.yaml).
 Two windows are compared on purpose: **Sep-Nov 2021**, when dozens of ships queued at anchor in
 San Pedro Bay, and **Sep-Nov 2024**, after ships were held offshore. The AIS alone is about
-370 MB per day compressed, so the full window reads well over 100 GB of national data with Spark
-and keeps only the study area.
+300 MB per day compressed: the full window reads 54.6 GB (1.55 billion national position reports)
+with Spark and keeps the 30.9 million inside the study area.
 
 ## Architecture
 
@@ -80,6 +80,43 @@ Rules baked into the load: all joins in UTC (local time kept in `dim_time`); shi
 
 Key numbers: 27,831 fact rows; 4,326 NO2 hours at Long Beach, of which 4,215 have wind measured at the monitor (2,849 with airport wind); anchored cargo/tanker ships in the bay average 49.7 in 2021 and 13.3 in 2024, so compare within a year.
 
+## Model and results
+
+**Technique:** ordinary least squares linear regression (scikit-learn `LinearRegression` in a `Pipeline`;
+hour and weekday one-hot encoded). Two models predict hourly NO2 at the Long Beach monitor (06-037-4009) on
+the same hours. **A** (weather and time): local hour of day, day of week, wind speed, wind direction as sine and
+cosine, onshore flag (wind from the anchorage, 150-210 degrees), HMS smoke density, 2024 indicator. **B** = A +
+anchored cargo/tanker ships in the bay + ships x onshore. Linear, because the question is whether one variable
+adds anything: the ship terms come out in ppb per ship. Validation: 5-fold `GroupKFold` with each ISO week held
+out whole (28 weeks), scored by MAE of the out-of-fold predictions; 95 % intervals from a bootstrap of the weeks.
+
+```bash
+make warehouse-load && make train   # main analysis -> data/model_results.md
+make train-season                   # robustness check: month, then year-month in the baseline
+make intervals                      # bootstrap intervals, ships x onshore CI, robustness -> data/model_intervals.md
+make mlflow-ui                      # browse the runs at http://localhost:5000
+```
+
+Every fit is an MLflow run (experiment `harbor-haze-no2`, 24 runs per full training) with its parameters (target,
+wind source, features, CV scheme, estimator), metrics (MAE overall/onshore/offshore, ship coefficients) and the
+fitted pipeline. Runs: `data/mlflow.db` and `data/mlartifacts/`. Served models and alert threshold:
+`data/models/` (`no2_lb_4009_A`, `no2_lb_4009_B`, `no2_lb_4009_meta.json`). All of `data/` is gitignored.
+
+| Monitor | Wind | Hours (onshore) | MAE A | MAE B | B - A, ppb [95 % interval] |
+|---|---|---|---|---|---|
+| Long Beach 4009 | at the monitor | 4,200 (1,102) | 6.828 | 6.787 | -0.041 [-0.155, +0.075] |
+| Long Beach 4009 | airport | 3,902 (645) | 6.852 | 6.726 | -0.126 [-0.331, +0.047] |
+
+**No detectable ship effect at this monitor at hourly resolution.** An onshore ship effect larger than about
+3 ppb between the 2021 queue and no queue is ruled out; a smaller one is not. With calendar month in both models
+B - A is +0.000 [-0.078, +0.077]; lagged ship counts, daily means, a wider sector, gradient boosting and PM2.5
+as the target don't change this.
+
+Serving: `make live` (whole stack) or `make app` (API and page only). API on http://localhost:8000 (`/predict`,
+`/history`, `/health`, docs at `/docs`), alert page on http://localhost:8501. Model A drives the alert;
+"Elevated" is the top 10 % of model A's own predictions (20 ppb and above). More: [architecture](docs/architecture.md),
+[live features](docs/live-features.md), [live operations](docs/live-operations.md), [final report](docs/final-report.pdf).
+
 ## Quick start
 
 Requirements: Docker, [uv](https://docs.astral.sh/uv/), Java 17 (for Spark on the host; if `java -version`
@@ -130,6 +167,7 @@ tests/             unit tests (no network, Spark in local mode)
 - [Live operations](docs/live-operations.md): starting, checking, stopping and recovering the live stack.
 - [Live features](docs/live-features.md): how an hour of live features is computed and how it matches
   the batch features.
+- [Final report](docs/final-report.pdf): the project report (IEEE format): data, system, model, results.
 
 ## How we work
 
