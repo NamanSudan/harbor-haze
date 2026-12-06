@@ -2,10 +2,38 @@
 
 import numpy as np
 import pandas as pd
-from tests.test_modeling import featured, hourly
 
 from harbor_haze.modeling import intervals as iv
 from harbor_haze.modeling import train as mt
+
+
+def hourly(n_days: int = 42, seed: int = 0) -> pd.DataFrame:
+    """Hours shaped like v_hourly_model + smoke, with a built-in ship effect on onshore wind only."""
+    rng = np.random.default_rng(seed)
+    ts = pd.date_range("2021-09-01", periods=24 * n_days, freq="h", tz="UTC")
+    n = len(ts)
+    direction = rng.uniform(0, 360, n)
+    onshore = (direction >= 150) & (direction < 210)
+    ships = rng.integers(0, 80, n).astype(float)
+    hour = ts.tz_convert("America/Los_Angeles").hour
+    no2 = 10 + 3 * np.cos(2 * np.pi * hour / 24) + 0.2 * ships * onshore + rng.normal(0, 1, n)
+    return pd.DataFrame(
+        {
+            "ts_utc": ts,
+            "hour_local": hour,
+            "dow_local": ts.tz_convert("America/Los_Angeles").day_of_week,
+            "no2_lb_4009": no2,
+            "n_cargo_tanker_anchored": ships,
+            "low_coverage": False,
+            "site_wind_direction": direction,
+            "site_wind_speed_knots": rng.uniform(1, 12, n),
+            "smoke_density": 0.0,
+        }
+    )
+
+
+def featured(df: pd.DataFrame) -> pd.DataFrame:
+    return mt.add_features(df, "site_wind_direction", "site_wind_speed_knots")
 
 
 def test_bootstrap_is_reproducible_and_brackets_the_difference():
